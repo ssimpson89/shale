@@ -13,6 +13,7 @@ import (
 	"github.com/Masterminds/semver/v3"
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/ssimpson89/shale/internal/galaxy"
+	"github.com/ssimpson89/shale/internal/lock"
 	"github.com/ssimpson89/shale/internal/pep440"
 	"github.com/ssimpson89/shale/internal/pypi"
 	"github.com/ssimpson89/shale/internal/resolve"
@@ -73,26 +74,103 @@ func (e *editor) appendList(path []string, item string) error {
 
 // finish validates the edited document, resolves shale.lock for it, and only
 // when both work writes shale.yml and shale.lock.
-func (e *editor) finish(ctx context.Context, s Settings) (*Change, error) {
+func (e *editor) finish(ctx context.Context, s Settings, o resolve.Options) (*Change, error) {
+	p, err := e.prepare(ctx, s, o)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.Write(); err != nil {
+		return nil, err
+	}
+	return &p.Change, nil
+}
+
+// prepare validates the edited document and resolves shale.lock for it. It
+// writes nothing.
+func (e *editor) prepare(ctx context.Context, s Settings, o resolve.Options) (*Preview, error) {
 	ws := e.ws
 	f, err := parseAndValidate(e.text)
 	if err != nil {
 		return nil, fmt.Errorf("edit would make shale.yml invalid, nothing written:\n%w", err)
 	}
-	next, lockText, res, err := resolveLock(ctx, ws, s, f, resolve.Options{})
+	next, lockText, res, err := resolveLock(ctx, ws, s, f, o)
 	if err != nil {
 		return nil, fmt.Errorf("resolving versions failed, nothing written: %w", err)
 	}
 	if !res.Changed {
 		lockText = nil
 	}
-	old := ws.Text
-	if err := ws.write(e.text, lockText); err != nil {
-		return nil, err
+	return &Preview{
+		Change:   Change{Diff: udiff.Unified("shale.yml", "shale.yml", string(ws.Text), string(e.text)), Lock: res},
+		ws:       ws,
+		text:     e.text,
+		lockText: lockText,
+		file:     f,
+		lock:     next,
+	}, nil
+}
+
+// Preview is a set of edits worked out but not written: what would change,
+// and the files to write. Write writes them.
+type Preview struct {
+	Change
+	ws       *Workspace
+	text     []byte
+	lockText []byte // nil when shale.lock does not change
+	file     *spec.File
+	lock     *lock.Lock
+}
+
+// Write writes shale.yml and shale.lock as previewed, unless either changed on
+// disk since the workspace was read.
+func (p *Preview) Write() error {
+	if err := p.ws.write(p.text, p.lockText); err != nil {
+		return err
 	}
-	c := &Change{Diff: udiff.Unified("shale.yml", "shale.yml", string(old), string(e.text)), Lock: res}
-	ws.File, ws.Lock = f, next
-	return c, nil
+	p.ws.File, p.ws.Lock = p.file, p.lock
+	return nil
+}
+
+// Edit is one pending change for Prepare: add or remove an entry (under
+// Variant, or the shared top level when it is ""), or update names in
+// shale.lock (Entry.Name; "*" for everything).
+type Edit struct {
+	Op      string // add, remove or update
+	Entry   Entry
+	Variant string
+}
+
+// Prepare applies edits in order to a copy of shale.yml and resolves shale.lock
+// for the result, the way shale add, remove and update do one at a time. It
+// writes nothing: call Write on the result.
+func Prepare(ctx context.Context, ws *Workspace, s Settings, edits []Edit) (*Preview, error) {
+	e := newEditor(ws)
+	var o resolve.Options
+	for _, ed := range edits {
+		switch ed.Op {
+		case "add", "remove":
+			variant, err := scope(ws, ed.Variant)
+			if err != nil {
+				return nil, err
+			}
+			if ed.Op == "add" {
+				err = e.add(ctx, s, ed.Entry, variant)
+			} else {
+				err = e.remove(ed.Entry, variant)
+			}
+			if err != nil {
+				return nil, err
+			}
+		case "update":
+			if ed.Entry.Name == "*" {
+				o.RefreshSystem = true
+			}
+			o.Update = append(o.Update, ed.Entry.Name)
+		default:
+			return nil, fmt.Errorf("unknown edit %q", ed.Op)
+		}
+	}
+	return e.prepare(ctx, s, o)
 }
 
 // writeFileAtomic writes data through a temporary file in the same directory
@@ -188,7 +266,7 @@ func Add(ctx context.Context, ws *Workspace, s Settings, entries []Entry, varian
 			return nil, err
 		}
 	}
-	return e.finish(ctx, s)
+	return e.finish(ctx, s, resolve.Options{})
 }
 
 func (e *editor) add(ctx context.Context, s Settings, en Entry, variant string) error {
@@ -375,47 +453,57 @@ func Remove(ctx context.Context, ws *Workspace, s Settings, entries []Entry, var
 	if err != nil {
 		return nil, err
 	}
+	e := newEditor(ws)
+	for _, en := range entries {
+		if err := e.remove(en, variant); err != nil {
+			return nil, err
+		}
+	}
+	return e.finish(ctx, s, resolve.Options{})
+}
+
+// remove deletes one entry wherever shale.yml defines it, or with a variant
+// (already scoped) only under that variant.
+func (e *editor) remove(en Entry, variant string) error {
+	ws := e.ws
 	prefixes := [][]string{prefix(variant)}
 	if variant == "" {
 		for _, v := range ws.File.VariantOrder {
 			prefixes = append(prefixes, variantPath(v))
 		}
 	}
-	e := newEditor(ws)
-	for _, en := range entries {
-		if en.Kind == "" {
-			if en.Kind, err = kindIn(ws.File, en.Name); err != nil {
-				return nil, err
-			}
-		}
-		paths, err := entryPaths(en.Kind, en.Name)
-		if err != nil {
-			return nil, err
-		}
-		found, shared := false, false
-		for _, path := range paths {
-			for _, p := range prefixes {
-				ok, err := e.deleteAt(p, path, en.Name)
-				if err != nil {
-					return nil, err
-				}
-				found = found || ok
-			}
-			if variant != "" {
-				shared = shared || e.defined(path, en.Name)
-			}
-		}
-		switch {
-		case found:
-		case shared:
-			return nil, fmt.Errorf("%s is in the shared section, so every variant has it; to drop it from %s, move it into the variants that need it", en.Name, variant)
-		case variant != "":
-			return nil, fmt.Errorf("%s is not defined for variant %s", en.Name, variant)
-		default:
-			return nil, fmt.Errorf("%s is not in shale.yml", en.Name)
+	if en.Kind == "" {
+		var err error
+		if en.Kind, err = kindIn(ws.File, en.Name); err != nil {
+			return err
 		}
 	}
-	return e.finish(ctx, s)
+	paths, err := entryPaths(en.Kind, en.Name)
+	if err != nil {
+		return err
+	}
+	found, shared := false, false
+	for _, path := range paths {
+		for _, p := range prefixes {
+			ok, err := e.deleteAt(p, path, en.Name)
+			if err != nil {
+				return err
+			}
+			found = found || ok
+		}
+		if variant != "" {
+			shared = shared || e.defined(path, en.Name)
+		}
+	}
+	switch {
+	case found:
+		return nil
+	case shared:
+		return fmt.Errorf("%s is in the shared section, so every variant has it; to drop it from %s, move it into the variants that need it", en.Name, variant)
+	case variant != "":
+		return fmt.Errorf("%s is not defined for variant %s", en.Name, variant)
+	}
+	return fmt.Errorf("%s is not in shale.yml", en.Name)
 }
 
 // kindIn says what name is in shale.yml: a collection, a Python package or a

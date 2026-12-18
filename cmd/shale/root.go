@@ -29,6 +29,6 @@ check --fix keep it up to date. Commit it next to shale.yml.`,
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().StringVar(&g.dir, "dir", ".", "project directory")
 	root.AddCommand(newInitCmd(g), newAddCmd(g), newRemoveCmd(g), newUpdateCmd(g),
-		newBuildCmd(g), newPushCmd(g), newShowCmd(g), newCheckCmd(g), newVersionCmd())
+		newBuildCmd(g), newPushCmd(g), newShowCmd(g), newCheckCmd(g), newUICmd(g), newVersionCmd())
 	return root
 }

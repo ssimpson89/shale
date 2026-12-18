@@ -129,6 +129,7 @@ system:
 | `shale build [variant]` | Build and test the images |
 | `shale push [variant]` | Publish the built images |
 | `shale show [name]` | What each variant has, or why something is there |
+| `shale ui` | Browse, edit and build in a full-screen terminal UI; edits are written only after you review the diff |
 
 Every command takes `--help`.
 

@@ -14,6 +14,11 @@ What is not there yet, roughly in order. Issues and pull requests welcome.
 - **Private Python indexes.** The simple API client (PEP 691 JSON with an HTML fallback) is tested with a fake index;
   confirm it against Artifactory, Nexus and devpi.
 
+## Terminal UI
+
+`shale ui` browses, edits (with a review of the diff before anything is written) and builds. Not there yet: Galaxy
+search when adding (it takes an exact name today), editing a range in place, an engines view, and push.
+
 ## Known limits
 
 - sdist build requirements are locked as one set per platform, so two sdists that need conflicting build tools fail
@@ -32,6 +37,5 @@ the next step.
 
 ## Later
 
-- A terminal UI.
 - An MCP server, so an AI assistant can edit, check and build a project.
 - Apple's `container` as an engine on macOS.

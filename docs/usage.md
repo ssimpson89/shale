@@ -30,6 +30,7 @@ Run them in the project directory, or pass `--dir`.
     shale build [variant...]        build the images and test them
     shale push [variant...]         publish the built images to image:
     shale show [name]               what each variant has, or what asked for one thing
+    shale ui                        browse, edit and build in a full-screen terminal UI
     shale version
 
 shale.lock records the exact versions shale picked. Commit it next to shale.yml.
@@ -76,6 +77,20 @@ with several variants shale ends with what was built, what failed, what did
 not run and the command to retry. It exits 0 when everything it tried
 worked. The Containerfile stays in `.shale/build/<variant>/<arch>/`; `.shale/`
 has a `.gitignore` of `*`.
+
+`shale ui` opens a full-screen terminal UI, one table at a time. `:` switches
+view (collections, python, system, variants, problems, builds), `/` filters,
+`?` lists every key and `q` quits. The package tables have a column per
+variant, and the note column shows pending changes and newer releases that
+shale.yml keeps out. `enter` shows what asked for an entry. `a` adds (type
+`name` or `name@range`; tab and space pick the variants), `x` removes, `u`
+updates the selected entry and `U` everything. These collect as pending
+changes and write nothing: `r` shows the shale.yml diff and what moves in
+shale.lock, and `enter` there writes both, `esc` goes back and `d` discards.
+`b` builds every variant for this machine and tests the images, as `shale
+build` does; the builds view shows each step with its state and time and the
+selected step's log, `l` opens the full log, `s` stops the build and `esc`
+goes back while it runs. The UI does not push. It needs a terminal.
 
 ## Image names
 

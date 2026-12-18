@@ -404,3 +404,39 @@ func TestEditWritesNothingWhenResolvingFails(t *testing.T) {
 		t.Error("shale.lock written")
 	}
 }
+
+func TestPrepareWritesNothingUntilWrite(t *testing.T) {
+	ws := open(t, editYML)
+	before := disk(t, ws)
+	edits := []Edit{
+		{Op: "add", Entry: Entry{Kind: "python", Name: "httpx"}},
+		{Op: "remove", Entry: Entry{Name: "rsync"}},
+	}
+	p, err := Prepare(context.Background(), ws, testSettings(nil), edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disk(t, ws) != before {
+		t.Fatal("Prepare wrote shale.yml")
+	}
+	if !strings.Contains(p.Diff, "+    httpx:") || !strings.Contains(p.Diff, "-    - rsync") {
+		t.Errorf("diff:\n%s", p.Diff)
+	}
+	if err := p.Write(); err != nil {
+		t.Fatal(err)
+	}
+	if on := disk(t, ws); !strings.Contains(on, "httpx:") || strings.Contains(on, "- rsync") {
+		t.Errorf("written:\n%s", on)
+	}
+	if _, ok := ws.File.Shared.Python.Packages["httpx"]; !ok {
+		t.Error("workspace not updated after Write")
+	}
+}
+
+func TestPrepareStopsAtFirstBadEdit(t *testing.T) {
+	ws := open(t, editYML)
+	_, err := Prepare(context.Background(), ws, testSettings(nil), []Edit{{Op: "remove", Entry: Entry{Name: "nothere"}}})
+	if err == nil || !strings.Contains(err.Error(), "not in shale.yml") {
+		t.Fatalf("got %v", err)
+	}
+}
