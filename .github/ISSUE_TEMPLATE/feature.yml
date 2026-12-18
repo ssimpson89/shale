@@ -1,0 +1,16 @@
+name: Feature request
+description: Something shale should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: The smallest change that would solve it. shale keeps commands and options few.

@@ -1,0 +1,35 @@
+#!/bin/bash
+# shale's image entrypoint. Controllers (OpenShift, container groups) run jobs
+# as an arbitrary uid in group 0. Give that uid a writable HOME and an
+# /etc/passwd entry that names it (ansible reads the home from passwd), then
+# run the command.
+set -eu
+
+uid=$(id -u)
+entry=$(getent passwd "$uid" 2>/dev/null || true)
+passwd_home=$(printf '%s' "$entry" | cut -d: -f6)
+
+# HOME is the first of these that is (or can be made) a writable directory.
+home=
+for dir in "$passwd_home" "${HOME:-}" /runner /tmp; do
+  if [ -n "$dir" ] && [ "$dir" != / ] && { [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null; } &&
+    [ -w "$dir" ] && [ -x "$dir" ]; then
+    home=$dir
+    break
+  fi
+done
+[ -n "$home" ] && export HOME="$home"
+
+if [ -n "$home" ] && [ "$home" != "$passwd_home" ]; then
+  if [ ! -w /etc/passwd ]; then
+    echo "shale entrypoint: cannot record HOME $home for uid $uid: /etc/passwd is not writable" >&2
+  elif [ -z "$entry" ]; then
+    echo "$uid:x:$uid:0:container user:$home:/bin/bash" >>/etc/passwd
+  else
+    # Rewrite this uid's home field in place (the file keeps its owner and mode).
+    updated=$(awk -F: -v OFS=: -v uid="$uid" -v home="$home" '$3 == uid { $6 = home } { print }' /etc/passwd)
+    printf '%s\n' "$updated" >/etc/passwd
+  fi
+fi
+
+exec "$@"

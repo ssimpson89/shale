@@ -1,0 +1,37 @@
+openssl [test platform:rpm]  # from collection amazon.aws
+gcc [test platform:rpm]  # from collection amazon.aws
+python3-devel [test platform:rpm]  # from collection amazon.aws
+rsync [platform:redhat]  # from collection ansible.posix
+gcc-c++ [doc test platform:rpm]  # from collection ansible.utils
+openssl [test platform:rpm]  # from collection community.aws
+gcc [test platform:rpm]  # from collection community.aws
+python3-devel [test platform:rpm]  # from collection community.aws
+kubernetes-client [platform:fedora]  # from collection kubernetes.core
+gcc [compile platform:rpm]  # from collection ovirt.ovirt
+libcurl-devel [compile platform:rpm]  # from collection ovirt.ovirt
+libxml2-devel [compile platform:rpm]  # from collection ovirt.ovirt
+openssl-devel [compile platform:rpm]  # from collection ovirt.ovirt
+python3-devel [compile platform:centos-9 platform:rhel-9]  # from collection ovirt.ovirt
+qemu-img [platform:rpm]  # from collection ovirt.ovirt
+python3-rpm [(platform:redhat platform:base-py3)]  # from collection theforeman.foreman
+python38-requests [platform:centos-8 platform:rhel-8]  # from collection theforeman.foreman
+crypto-policies-scripts [platform:rpm]  # from collection user
+findutils [platform:rpm]  # from collection user
+git-core [platform:rpm]  # from collection user
+git-lfs [platform:rpm]  # from collection user
+krb5-workstation [platform:rpm]  # from collection user
+libxcrypt-compat [platform:rpm]  # from collection user
+podman-remote [platform:rpm]  # from collection user
+rsync [platform:rpm]  # from collection user
+sshpass [platform:rpm]  # from collection user
+subversion [platform:rpm]  # from collection user
+sudo [platform:rpm]  # from collection user
+unzip [platform:rpm]  # from collection user
+cmake [platform:rpm compile]  # from collection user
+gcc [platform:rpm compile]  # from collection user
+gcc-c++ [platform:rpm compile]  # from collection user
+krb5-devel [platform:rpm compile]  # from collection user
+libcurl-devel [platform:rpm compile]  # from collection user
+libffi-devel [platform:rpm compile]  # from collection user
+libxml2-devel [platform:rpm compile]  # from collection user
+openssl-devel [platform:rpm compile]  # from collection user

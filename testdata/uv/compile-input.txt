@@ -1,0 +1,7 @@
+# Lock input: ansible-builder's install set, reproduced.
+ansible-core>=2.20.0,<2.21
+ansible-runner
+dumb-init==1.2.5
+mitogen==0.3.55
+pip
+-r introspected-requirements.txt

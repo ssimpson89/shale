@@ -1,0 +1,126 @@
+# Releases are built by .github/workflows/release.yml when a v* tag is pushed.
+# Try it locally with: make snapshot (goreleaser release --snapshot --clean)
+version: 2
+
+project_name: shale
+
+before:
+  hooks:
+    - go mod verify
+
+builds:
+  # Pure Go: every target cross-compiles from one Linux runner.
+  - id: shale
+    main: ./cmd/shale
+    binary: shale
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - docs/usage.md
+      - docs/shale.yml.reference
+
+# Linux packages: an .rpm and a .deb for each Linux build, on the release
+# page. RPMs are signed when the RPM_SIGNING_KEY and RPM_SIGNING_PASSPHRASE
+# secrets exist, and built unsigned otherwise.
+nfpms:
+  - ids: [shale]
+    package_name: shale
+    file_name_template: "{{ .ConventionalFileName }}"
+    vendor: Stephen Simpson
+    homepage: https://github.com/ssimpson89/shale
+    maintainer: Stephen Simpson <ssimpson89@users.noreply.github.com>
+    description: |-
+      Build Ansible execution environment images from one file
+      Locked versions, offline builds, tested images and safe multi-arch
+      pushes, with Docker, Podman or buildah.
+    license: MIT
+    section: utils
+    mtime: "{{ .CommitDate }}"
+    formats: [rpm, deb]
+    bindir: /usr/bin
+    # Soft dependencies: shale runs uv, which needs python3, and needs one
+    # container engine. The engine is one choice: an engine already installed
+    # satisfies it, and on a bare machine the first (podman) is installed.
+    overrides:
+      rpm:
+        recommends: [python3, "(podman or buildah or docker-ce or moby-engine)"]
+      deb:
+        recommends: [python3, "podman | docker.io | docker-ce | buildah"]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/shale/LICENSE
+        packager: rpm
+      - src: LICENSE
+        dst: /usr/share/doc/shale/copyright
+        packager: deb
+      - src: README.md
+        dst: /usr/share/doc/shale/README.md
+      - src: docs/shale.yml.reference
+        dst: /usr/share/doc/shale/shale.yml.reference
+    rpm:
+      signature:
+        key_file: '{{ if index .Env "RPM_SIGNING_KEY_FILE" }}{{ .Env.RPM_SIGNING_KEY_FILE }}{{ end }}'
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:", "^ci:", "^todos:"]
+
+# Homebrew: two casks in github.com/ssimpson89/homebrew-tap. shale@beta gets
+# every release; shale gets stable releases, and betas too until the first
+# stable one (the workflow sets HAS_STABLE once a stable tag exists). Both need
+# the HOMEBREW_TAP_TOKEN secret (a token that can write to that repo); without
+# it this step is skipped. See RELEASING.md.
+homebrew_casks:
+  - &cask
+    name: shale
+    binaries: [shale]
+    conflicts:
+      - cask: shale@beta
+    skip_upload: '{{ if not (index .Env "HOMEBREW_TAP_TOKEN") }}true{{ else if and .Prerelease (index .Env "HAS_STABLE") }}true{{ else }}false{{ end }}'
+    repository:
+      owner: ssimpson89
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    homepage: https://github.com/ssimpson89/shale
+    description: Build Ansible execution environment images from one file
+    commit_msg_template: "shale {{ .Tag }}"
+    # The binary isn't signed, so take it out of quarantine, or macOS blocks
+    # it the first time it runs.
+    custom_block: |
+      postflight_steps do
+        on_macos do
+          run "/usr/bin/xattr", args: ["-d", "com.apple.quarantine", "shale"], chdir: ".",
+                                must_succeed: false, print_stderr: false
+        end
+      end
+  - <<: *cask
+    name: shale@beta
+    description: Build Ansible execution environment images from one file (betas included)
+    conflicts:
+      - cask: shale
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_TOKEN" }}false{{ else }}true{{ end }}'
+
+release:
+  github:
+    owner: ssimpson89
+    name: shale
+  # Tags with a suffix, like v0.0.1-beta or v0.2.0-rc.1, are published as
+  # pre-releases and never marked Latest.
+  prerelease: auto

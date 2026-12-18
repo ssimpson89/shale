@@ -1,0 +1,10 @@
+#!/bin/sh
+if [ "$1 $2 $3" = "system connection list" ]; then
+  echo '[{"Name":"machine","URI":"ssh://core@127.0.0.1:50000/run/user/501/podman/podman.sock","Identity":"/x/id","Default":true}]'
+  exit 0
+fi
+if [ "$1" = "--connection" ] && [ "$2" = "machine" ] && [ "$3" = "info" ]; then
+  echo '{"host":{"arch":"arm64"},"version":{"Version":"5.4.1"}}'
+  exit 0
+fi
+exit 1

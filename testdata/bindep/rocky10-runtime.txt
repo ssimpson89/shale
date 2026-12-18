@@ -1,0 +1,14 @@
+crypto-policies-scripts
+findutils
+git-core
+git-lfs
+krb5-workstation
+libxcrypt-compat
+podman-remote
+python3-rpm
+qemu-img
+rsync
+sshpass
+subversion
+sudo
+unzip

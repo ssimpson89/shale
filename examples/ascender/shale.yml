@@ -1,0 +1,199 @@
+# shale.yml: Ascender execution environment images.
+#
+# Edit by hand or with `shale add` / `shale remove`, then run `shale check` and
+# `shale build`. Variants add to or override the top level: lists append, maps
+# merge, values replace.
+
+schema: shale/v1
+# Tags: ghcr.io/example/ascender-ee:0.1.0 (default) and :0.1.0-legacy.
+image: ghcr.io/example/ascender-ee
+version: 0.1.0   # bump by hand whenever shale.lock changes
+# Build each platform on a machine of that architecture: under emulation,
+# ovirt-engine-sdk-python (no prebuilt wheel) compiles very slowly.
+platforms: [linux/amd64, linux/arm64]
+
+# ---------------------------------------------------------------------- shared
+
+base:
+  update: true
+
+options:
+  # Ascender always runs this image as uid 1000, so /etc/passwd does not need
+  # to be writable. Leaving it writable would let uid 1000 add a uid-0 entry.
+  relax_passwd_permissions: false
+
+# The daemon that receives jobs. receptorctl is pinned to the same version.
+receptor:
+  version: "1.6.8"
+
+user:
+  name: ascender
+  uid: 1000
+  home: /runner
+
+galaxy:
+  # Collections' own test suites are never loaded by a job.
+  strip: [tests]
+
+system:
+  repos:
+    # Vendored so the trust configuration is reviewable.
+    hashicorp:
+      file: includes/hashicorp.repo
+  # Checked to resolve from the base repos on both Rocky 9 and Rocky 10.
+  # Do not pin an architecture (libxcrypt-compat.x86_64): it breaks arm64.
+  runtime:
+    - crypto-policies-scripts
+    - findutils
+    - git-core
+    - git-lfs
+    - krb5-workstation
+    - libxcrypt-compat
+    - podman-remote
+    - rsync
+    - sshpass
+    - subversion
+    - sudo
+    - terraform   # from the hashicorp repo
+    - unzip
+  compile:
+    - cmake
+    - gcc
+    - gcc-c++
+    - krb5-devel
+    - libcurl-devel
+    - libffi-devel
+    - libxml2-devel
+    - openssl-devel
+
+python:
+  build_env:
+    # ovirt-engine-sdk-python still emits incompatible-pointer-types, which is
+    # an error as of gcc 14.
+    CFLAGS: -Wno-error=incompatible-pointer-types
+  packages:
+    ansible-sign:
+    boto3:
+    jmespath:
+    ncclient:
+    paramiko:
+    passlib:
+    pexpect: ">=4.5"
+    proxmoxer: ">=2.3"   # 2.2.0 broke proxmox_disk (shipped in image 0.0.7)
+    pyOpenSSL:
+    python-daemon:
+    pyyaml:
+    requests:
+    six:
+    toml:
+
+files:
+  # A drop-in, not a replacement for /etc/sudoers, which the sudo package owns.
+  - src: includes/ascender.sudoers
+    dest: /etc/sudoers.d/ascender
+    mode: "0440"
+  - link: /usr/bin/podman-remote
+    dest: /usr/bin/podman
+
+steps:
+  - id: git-lfs
+    at: system
+    run: git lfs install --system
+  # User site-packages, so lookup plugins can import pip-installed modules.
+  # shale warns that this is under /runner: controllers that mount the job's
+  # directory over /runner hide it, and the job starts without it.
+  - id: user-site
+    at: system
+    run: mkdir -p $($PYCMD -m site --user-site | sed "s|$HOME|/runner|")
+
+test:
+  commands:
+    - receptor --version
+    - terraform version
+    - sudo -n true
+    - git lfs version
+
+# -------------------------------------------------------------------- variants
+
+variants:
+  default:
+    # ansible-core 2.20 on Rocky Linux 10.
+    base:
+      image: rockylinux/rockylinux:10
+    ansible_core: ">=2.20.0,<2.21"
+    system:
+      runtime:
+        # rpm bindings for the dnf module against localhost, and
+        # /usr/bin/python. Both are specific to the EL version.
+        - python3-rpm
+        - python-unversioned-command
+    python:
+      packages:
+        # Opt-in: nothing changes until a job template sets
+        # ANSIBLE_STRATEGY=mitogen_linear. 0.3.55 supports core 2.20 to 2.22.
+        mitogen: "==0.3.55"
+    steps:
+      - id: mitogen-strategy
+        at: python
+        run: >-
+          mkdir -p /usr/share/ansible/plugins
+          && ln -s "$($PYCMD -c 'import ansible_mitogen, os; print(os.path.dirname(ansible_mitogen.__file__))')/plugins/strategy"
+          /usr/share/ansible/plugins/strategy
+    collections:
+      amazon.aws: "9.5.0"
+      ansible.posix: "2.2.2"
+      ansible.utils: "6.1.0"
+      ansibleguy.opnsense: "1.2.16"
+      community.aws: "9.3.0"
+      community.general: "13.4.0"
+      community.libvirt: "2.3.0"
+      community.proxmox: "2.0.0"
+      ctrliq.ascender: "25.7.1"
+      kubernetes.core: "6.5.0"
+      ovirt.ovirt: "3.2.2"
+      theforeman.foreman: "5.12.0"
+      vultr.cloud: "1.14.1"
+
+  legacy:
+    # ansible-core 2.16 on Rocky Linux 9, for managing EL8 and older hosts.
+    # 2.17 dropped Python 3.6, which EL8's dnf module runs under. Stays on
+    # Rocky 9 because 2.16 does not support Rocky 10's default Python.
+    base:
+      image: rockylinux/rockylinux:9-minimal
+    ansible_core: ">=2.16.14,<2.17"
+    python:
+      interpreter:
+        package: python3.11
+        path: /usr/bin/python3.11
+        # python-unversioned-command would pull in Python 3.9 on EL9.
+        set_default: true
+    system:
+      # Allows SHA1 so this image can still reach EL7 and EL8 endpoints.
+      # Process-wide: it also relaxes TLS to Galaxy and cloud APIs.
+      # Never set this on the default variant.
+      crypto_policy: DEFAULT:SHA1
+      repos:
+        epel:
+          package: epel-release
+          enabled: false
+      runtime:
+        - name: python3.11-rpm   # EPEL-only on EL9
+          repo: epel
+      # Keeps the Python 3.9 stack out. Applies to packages that collections
+      # declare.
+      exclude: [python3, python3-devel, python3-rpm]
+    collections:
+      # community.general is held at 11.x: 12.x needs core 2.17, 13.x needs 2.18.
+      # community.proxmox is absent: every release needs core 2.17 or newer.
+      amazon.aws: "9.5.0"
+      ansible.posix: "2.2.2"
+      ansible.utils: "6.1.0"
+      ansibleguy.opnsense: "1.2.16"
+      community.aws: "9.3.0"
+      community.general: "11.4.9"
+      community.libvirt: "2.3.0"
+      ctrliq.ascender: "25.7.1"
+      kubernetes.core: "6.5.0"
+      ovirt.ovirt: "3.2.2"
+      theforeman.foreman: "5.12.0"
+      vultr.cloud: "1.14.1"

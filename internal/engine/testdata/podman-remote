@@ -1,0 +1,8 @@
+#!/bin/sh
+# Any command other than reading the connection list means the remote host was contacted.
+if [ "$1 $2 $3" = "system connection list" ]; then
+  echo '[{"Name":"lab","URI":"ssh://root@192.0.2.10:22/run/podman/podman.sock","Identity":"/x/id","Default":true}]'
+  exit 0
+fi
+echo "contacted remote: $*" >> "$PODMAN_CONTACT_LOG"
+exec /bin/sleep 30

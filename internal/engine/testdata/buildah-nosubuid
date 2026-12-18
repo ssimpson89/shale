@@ -1,0 +1,8 @@
+#!/bin/sh
+# A rootless buildah whose user has no /etc/subuid entry: only its own UID maps.
+case "$1" in
+  version) echo '{"version":"1.33.7"}' ;;
+  info) echo '{"host":{"rootless":true},"store":{"GraphDriverName":"vfs"}}' ;;
+  unshare) echo '         0       1000          1' ;;
+  *) exit 1 ;;
+esac

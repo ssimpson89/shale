@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="shale"><rect width="120" height="120" rx="26" fill="#13161b"/>
+<g transform="translate(60 60) scale(0.78) translate(-60 -60)">
+<polygon points="18,38 39,24 81,24 102,38 81,52 39,52" fill="#16b364" stroke="#16b364" stroke-width="6" stroke-linejoin="round"/>
+<g fill="none" stroke="#ffffff" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+<path d="M18 58L39 72L81 72L102 58"/>
+<path d="M18 78L39 92L81 92L102 78"/>
+</g>
+</g></svg>

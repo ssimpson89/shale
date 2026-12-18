@@ -1,0 +1,4 @@
+#!/bin/sh
+# context inspect says unix, but any other call is logged (DOCKER_HOST case).
+if [ "$1 $2" = "context inspect" ]; then echo "unix:///var/run/docker.sock"; exit 0; fi
+echo "contacted: $*" >> "$CONTACT_LOG"; exec /bin/sleep 30

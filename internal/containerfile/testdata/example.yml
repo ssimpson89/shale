@@ -1,0 +1,223 @@
+# shale.reference.yml: every key in the shale/v1 format, with its type and default.
+# Draft for review. Nothing here is implemented yet.
+#
+# How a file is read
+#   Project keys describe the whole file and cannot be set per variant:
+#     schema, image, platforms, variants.
+#   Every other key is a definition key. At the top level it is shared by all
+#   variants. Under variants.<name> it overrides or extends the shared value.
+#   A file with no `variants` key describes one image.
+#
+# How a variant combines with the shared values
+#   Single values   the variant's value wins.
+#   Maps            merged by key; the variant's entry wins.
+#                   (python.packages, collections, env, labels, system.repos)
+#   Lists           the variant's items are added after the shared ones.
+#                   Lists of objects match on a key, so a variant can replace
+#                   an entry: files and copy_from on `dest`, steps on `id`,
+#                   galaxy.servers on `name`.
+#   YAML anchors and merge keys (&, *, <<) are rejected, so the tool can edit
+#   the file without breaking it.
+#
+# Exact versions and image digests are never written here. They live in
+# shale.lock, which `shale build` and `shale update` write and you commit.
+
+# ---------------------------------------------------------------- project keys
+
+# Format version. Required.
+schema: shale/v1
+
+# Image repository, without a tag. Optional: it names the local image.
+image: ghcr.io/example/my-ee
+
+# Platforms to lock and build.
+# Default: the platform of the machine running shale.
+platforms: [linux/amd64, linux/arm64]
+
+# ------------------------------------------------------------- definition keys
+
+base:
+  # Base image. Required. Must be rpm-based (dnf or microdnf) in v1.
+  image: rockylinux/rockylinux:10
+  # Apply all available package updates at the start of the build. The layer
+  # re-runs when `shale update` (with no names) moves the refresh date in the lock.
+  # Default: false.
+  update: true
+
+# ansible-core version range (PEP 440). Required.
+ansible_core: ">=2.20.0,<2.21"
+
+# ansible-runner version range. Default: any version; the lock pins it.
+ansible_runner: ">=2.4"
+
+python:
+  interpreter:
+    # rpm that provides the interpreter.
+    # Default: none (use the python3 already in the base image).
+    package: python3.11
+    # Path to the interpreter. Default: /usr/bin/python3.
+    path: /usr/bin/python3.11
+    # rpm with the C headers, installed for compiling wheels only.
+    # Default: <package>-devel, or python3-devel.
+    devel_package: python3.11-devel
+    # Point the python, python3 and pip3 commands at this interpreter.
+    # Default: false.
+    set_default: true
+  # Python version the lock is resolved for, as major.minor.
+  # Default: taken from interpreter.package (python3.11 -> 3.11), otherwise
+  # from the base image's release (EL9 -> 3.9, EL10 -> 3.12).
+  version: "3.11"
+  # Packages to install: name -> version range.
+  # Leave the value empty to accept any version. Default: {}.
+  packages:
+    requests:
+    proxmoxer: ">=2.3"
+  # Python packages declared by collections that must not be installed.
+  # A leading ~ makes the entry a regular expression. Default: [].
+  exclude: [systemd-python]
+  # Environment variables used while compiling wheels.
+  # Not present in the final image. Default: {}.
+  build_env:
+    CFLAGS: -Wno-error=incompatible-pointer-types
+
+# Collections: name -> version or version range. Default: {}.
+collections:
+  ansible.posix: "2.2.2"
+  community.general: ">=13,<14"
+  # Long form, for a collection that is not on the default Galaxy server.
+  mycorp.internal:
+    version: "1.4.0"
+    source: https://hub.example.com/api/galaxy/content/published/
+
+galaxy:
+  # Extra Galaxy servers, searched in order before galaxy.ansible.com.
+  # A server's token is read from ANSIBLE_GALAXY_SERVER_<NAME>_TOKEN (the name
+  # upper-cased, anything but letters and digits as _) when versions are
+  # resolved, and never enters a build. Default: [].
+  servers:
+    - name: hub
+      url: https://hub.example.com/api/galaxy/content/published/
+  # Directories removed from every installed collection. Default: [].
+  strip: [tests]
+
+system:
+  # rpm repositories to add. Default: {}.
+  repos:
+    epel:
+      # Or a release package that installs the repository.
+      package: epel-release
+      # false: only packages that name this repo may come from it.
+      # Default: true.
+      enabled: false
+  # Packages in the final image. Packages that collections declare are added
+  # at lock time; `shale show <package>` shows where each one came from.
+  # Default: [].
+  runtime:
+    - git-core
+    - name: python3.11-rpm   # long form, to take a package from a named repo
+      repo: epel
+  # Packages needed only to compile Python wheels.
+  # Not in the final image. Default: [].
+  compile: [gcc, openssl-devel]
+  # Packages declared by collections that must not be installed. Default: [].
+  exclude: [python3-devel]
+  # System-wide crypto policy, as given to update-crypto-policies --set.
+  # Default: left unchanged.
+  crypto_policy: DEFAULT:SHA1
+
+# Receptor, for AWX-family controllers. Copies the receptor binary from its
+# image, creates /etc/receptor, and pins the receptorctl Python package to the
+# same version. Default: not installed.
+receptor:
+  version: "1.6.8"
+  # Default: quay.io/ansible/receptor
+  image: quay.io/ansible/receptor
+
+# Files and symlinks to place in the image. Default: [].
+files:
+  - src: includes/ascender.sudoers   # a file in this repository
+    dest: /etc/sudoers.d/ascender
+    mode: "0440"                     # Default: "0644"
+  - content: |                       # or inline text
+      [defaults]
+      forks = 20
+    dest: /etc/ansible/ansible.cfg
+
+# The user the image runs as. Default: uid 1000 with no passwd entry.
+user:
+  name: ascender
+  uid: 1000       # Default: 1000
+  home: /runner   # Default: /runner
+
+# Extra image labels. Default: {}.
+labels:
+  org.opencontainers.image.source: https://github.com/example/my-ee
+
+options:
+  # Working directory. Group 0 can write to it. Default: /runner.
+  workdir: /runner
+  # Make /etc/passwd group-writable so the entrypoint can add an entry when
+  # the image runs as an arbitrary uid. Default: true.
+  relax_passwd_permissions: true
+
+# Extra build commands, for anything the keys above do not cover. Default: [].
+steps:
+  - id: extra-env   # unique name; a variant step with the same id replaces it
+    # Where the step runs:
+    #   base         after system updates, before anything else
+    #   compile      in the wheel-compile stage
+    #   system       after system packages, the user and files (default)
+    #   python       after Python packages
+    #   collections  after collections
+    at: collections
+    # Literal Containerfile lines, placed as written.
+    raw:
+      - ENV EXAMPLE=1
+
+# Checks that `shale build` runs inside the built image, after its built-in checks
+# (ansible and ansible-runner start, the user and workdir are right, every
+# locked package and collection is present). Default: none.
+test:
+  commands:
+    - terraform version
+    - sudo -n true
+
+# -------------------------------------------------------------------- variants
+
+# Named images built from this file. Default: one variant named `default`.
+variants:
+  default:
+    # What only this variant has. Any definition key may follow.
+    collections:
+      community.proxmox: "2.0.0"
+    python:
+      packages:
+        mitogen: "==0.3.55"
+    system:
+      repos:
+        hashicorp:
+          # A .repo file kept in this repository.
+          file: includes/hashicorp.repo
+    # Files copied out of other images. Digests are pinned in the lock.
+    # Default: [].
+    copy_from:
+      - image: docker.io/hashicorp/terraform:1.9
+        src: /bin/terraform
+        dest: /usr/local/bin/terraform
+    files:
+      - link: /usr/bin/podman-remote   # or a symlink at dest pointing to link
+        dest: /usr/bin/podman
+    # Environment variables in the final image. Default: {}.
+    env:
+      ANSIBLE_FORCE_COLOR: "1"
+    steps:
+      - id: git-lfs
+        at: system
+        # One command or a list of commands. $PYCMD and $PKGMGR are set, and
+        # the working directory is options.workdir.
+        run: git lfs install --system
+
+  legacy:
+    base:
+      image: rockylinux/rockylinux:9-minimal
+    ansible_core: ">=2.16.14,<2.17"

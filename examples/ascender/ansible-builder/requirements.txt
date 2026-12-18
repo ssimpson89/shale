@@ -1,0 +1,20 @@
+# Python dependencies, shared by BOTH execution-environment variants.
+#
+# Not pinned yet. To pin: build once, then
+#   podman run --rm <image> python3 -m pip freeze > constraints.txt
+# and point `dependencies.python` at it in both EE files.
+ansible-sign
+boto3
+jmespath
+ncclient
+paramiko
+passlib
+pexpect>=4.5
+proxmoxer>=2.3
+pyOpenSSL
+python-daemon
+pyyaml
+receptorctl==1.6.8            # keep in step with the pinned receptor image
+requests
+six
+toml

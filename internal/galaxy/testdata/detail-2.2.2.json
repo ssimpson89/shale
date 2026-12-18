@@ -1,0 +1,63 @@
+{
+ "version": "2.2.2",
+ "href": "/api/content/published/v3/plugin/ansible/content/published/collections/index/ansible/posix/versions/2.2.2/",
+ "created_at": "2026-07-13T02:34:04.987186Z",
+ "updated_at": "2026-07-13T02:34:05.009743Z",
+ "requires_ansible": ">=2.16.0",
+ "marks": [],
+ "artifact": {
+  "filename": "ansible-posix-2.2.2.tar.gz",
+  "sha256": "00a58c5d804c9adc99c3c3dc1b9f2246f4bb5f7337941440e0956f0e31c3b82b",
+  "size": 166545
+ },
+ "collection": {
+  "id": "4b384153-5bba-4f95-9ccc-1d85580355c0",
+  "name": "posix",
+  "href": "/api/content/published/v3/plugin/ansible/content/published/collections/index/ansible/posix/"
+ },
+ "download_url": "https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/ansible-posix-2.2.2.tar.gz",
+ "name": "posix",
+ "namespace": {
+  "name": "ansible",
+  "metadata_sha256": "44042c0ad32e6e6ebbcfd589d12e5661fb53fad33af6d8fdf52c3e5b8efd1f0b"
+ },
+ "signatures": [],
+ "metadata": {
+  "dependencies": {}
+ },
+ "git_url": null,
+ "git_commit_sha": null,
+ "manifest": {
+  "format": 1,
+  "collection_info": {
+   "name": "posix",
+   "tags": [
+    "posix",
+    "networking",
+    "shell",
+    "unix"
+   ],
+   "issues": "https://github.com/ansible-collections/ansible.posix",
+   "readme": "README.md",
+   "authors": [
+    "Ansible (github.com/ansible)"
+   ],
+   "license": [],
+   "version": "2.2.2",
+   "homepage": "https://github.com/ansible-collections/ansible.posix",
+   "namespace": "ansible",
+   "repository": "https://github.com/ansible-collections/ansible.posix",
+   "description": "Ansible Collection targeting POSIX and POSIX-ish platforms.",
+   "dependencies": {},
+   "license_file": "COPYING",
+   "documentation": "https://docs.ansible.com/ansible/latest/collections/ansible/posix/"
+  },
+  "file_manifest_file": {
+   "name": "FILES.json",
+   "ftype": "file",
+   "format": 1,
+   "chksum_type": "sha256",
+   "chksum_sha256": "eee7305c743f018a8afc4390d4b6c7bb22fa406545f3387c5de5e8bba58ad73b"
+  }
+ }
+}

@@ -1,0 +1,3 @@
+#!/bin/sh
+if [ "$1 $2 $3" = "system connection list" ]; then echo "not json"; exit 0; fi
+echo "contacted: $*" >> "$CONTACT_LOG"; exec /bin/sleep 30

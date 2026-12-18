@@ -1,0 +1,7 @@
+#!/bin/sh
+# buildah run as root (for example in a CI container); unshare must not be called.
+case "$1" in
+  version) echo '{"version":"1.46.1"}' ;;
+  info) echo '{"host":{"rootless":false},"store":{"GraphDriverName":"overlay"}}' ;;
+  *) exit 1 ;;
+esac

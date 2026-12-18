@@ -1,0 +1,464 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/Masterminds/semver/v3"
+	"github.com/aymanbagabas/go-udiff"
+	"github.com/ssimpson89/shale/internal/galaxy"
+	"github.com/ssimpson89/shale/internal/pep440"
+	"github.com/ssimpson89/shale/internal/pypi"
+	"github.com/ssimpson89/shale/internal/resolve"
+	"github.com/ssimpson89/shale/internal/spec"
+	"go.yaml.in/yaml/v4"
+)
+
+// Change is what an edit did: the unified diff of shale.yml and what moved in
+// shale.lock.
+type Change struct {
+	Diff string
+	Lock *LockResult
+}
+
+func join(prefix []string, rest ...string) []string {
+	return append(slices.Clone(prefix), rest...)
+}
+
+// editor applies edits to a copy of the workspace's shale.yml text. Nothing
+// reaches the workspace or the disk until finish succeeds.
+type editor struct {
+	ws   *Workspace
+	text []byte
+}
+
+func newEditor(ws *Workspace) *editor { return &editor{ws: ws, text: slices.Clone(ws.Text)} }
+
+// edit applies one operation to the text; on error the text is unchanged.
+func (e *editor) edit(op func(root *yaml.Node) error) error {
+	out, err := spec.Edit(e.text, op)
+	if err == nil {
+		e.text = out
+	}
+	return err
+}
+
+// at is the node at path in the current text, or nil.
+func (e *editor) at(path []string) *yaml.Node {
+	root, err := spec.Root(e.text)
+	if err != nil {
+		return nil
+	}
+	return spec.Lookup(root, path)
+}
+
+func (e *editor) hasItem(path []string, name string) bool {
+	n := e.at(path)
+	return n != nil && spec.HasItem(n, name)
+}
+
+func (e *editor) setScalar(path []string, value string, null bool) error {
+	return e.edit(func(r *yaml.Node) error { return spec.Set(r, path, value, null) })
+}
+
+func (e *editor) appendList(path []string, item string) error {
+	return e.edit(func(r *yaml.Node) error { return spec.Append(r, path, item) })
+}
+
+// finish validates the edited document, resolves shale.lock for it, and only
+// when both work writes shale.yml and shale.lock.
+func (e *editor) finish(ctx context.Context, s Settings) (*Change, error) {
+	ws := e.ws
+	f, err := parseAndValidate(e.text)
+	if err != nil {
+		return nil, fmt.Errorf("edit would make shale.yml invalid, nothing written:\n%w", err)
+	}
+	next, lockText, res, err := resolveLock(ctx, ws, s, f, resolve.Options{})
+	if err != nil {
+		return nil, fmt.Errorf("resolving versions failed, nothing written: %w", err)
+	}
+	if !res.Changed {
+		lockText = nil
+	}
+	old := ws.Text
+	if err := ws.write(e.text, lockText); err != nil {
+		return nil, err
+	}
+	c := &Change{Diff: udiff.Unified("shale.yml", "shale.yml", string(old), string(e.text)), Lock: res}
+	ws.File, ws.Lock = f, next
+	return c, nil
+}
+
+// writeFileAtomic writes data through a temporary file in the same directory
+// and a rename, keeping the existing file's mode, so a failure leaves the old
+// file as it was. shale.yml and shale.lock are both written this way.
+func writeFileAtomic(path string, data []byte) error {
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// hasVariants reports whether shale.yml has a variants key.
+func hasVariants(ws *Workspace) bool { return len(ws.File.VariantOrder) > 0 }
+
+// scope checks a --variant value. A file without variants has one image,
+// "default", which is the shared top level, so it scopes to "".
+func scope(ws *Workspace, variant string) (string, error) {
+	if variant == "" {
+		return "", nil
+	}
+	if err := ws.CheckVariant(variant); err != nil {
+		return "", err
+	}
+	if !hasVariants(ws) {
+		return "", nil
+	}
+	return variant, nil
+}
+
+func variantPath(name string) []string { return []string{"variants", name} }
+
+// prefix is where in shale.yml an edit for variant lands: under the variant
+// when one is named, else the shared top level (nil).
+func prefix(variant string) []string {
+	if variant == "" {
+		return nil
+	}
+	return variantPath(variant)
+}
+
+// Entry is one thing to add or remove: a collection, a Python package or a
+// system (rpm) package, with a version range where the kind takes one.
+type Entry struct {
+	Kind  string // collection, python or system; for Remove "" looks it up
+	Name  string
+	Range string
+}
+
+// InferKind says what a bare name is. namespace.name is a collection unless
+// the caller says python or system; anything else needs one of them.
+func InferKind(name string, python, system bool) (string, error) {
+	switch {
+	case python && system:
+		return "", errors.New("--python and --system cannot be used together")
+	case python:
+		return "python", nil
+	case system:
+		return "system", nil
+	case galaxy.CheckName(name) == nil:
+		return "collection", nil
+	}
+	return "", fmt.Errorf("%q is not a collection name (namespace.name); say what it is with --python or --system", name)
+}
+
+// Add adds collections, Python packages or system (rpm) packages to shale.yml:
+// under the named variant, else at the shared top level.
+func Add(ctx context.Context, ws *Workspace, s Settings, entries []Entry, variant string) (*Change, error) {
+	variant, err := scope(ws, variant)
+	if err != nil {
+		return nil, err
+	}
+	e := newEditor(ws)
+	for _, en := range entries {
+		if err := e.add(ctx, s, en, variant); err != nil {
+			return nil, err
+		}
+	}
+	return e.finish(ctx, s)
+}
+
+func (e *editor) add(ctx context.Context, s Settings, en Entry, variant string) error {
+	kind, name, rng := en.Kind, en.Name, en.Range
+	if strings.TrimSpace(name) == "" || strings.ContainsAny(name, " \t") {
+		return fmt.Errorf("invalid %s name %q", kind, name)
+	}
+	at := prefix(variant)
+	switch kind {
+	case "collection":
+		if err := galaxy.CheckName(name); err != nil {
+			return err
+		}
+		path := join(at, "collections", name)
+		if e.at(path) != nil && rng == "" {
+			return fmt.Errorf("%s is already in shale.yml (%s); give a version (%s@<range>) to change it", name, strings.Join(path, "."), name)
+		}
+		variants := e.ws.File.VariantNames()
+		if variant != "" {
+			variants = []string{variant}
+		}
+		r, err := e.collectionRange(ctx, s, name, rng, variants)
+		if err != nil {
+			return err
+		}
+		return e.setScalar(path, r, false)
+	case "python":
+		path := join(at, "python", "packages", name)
+		if e.at(path) != nil && rng == "" {
+			return fmt.Errorf("%s is already in shale.yml (%s); give a version (%s@<range>) to change it", name, strings.Join(path, "."), name)
+		}
+		return e.setScalar(path, rng, rng == "")
+	case "system":
+		path := join(at, "system", "runtime")
+		if e.hasItem(path, name) {
+			return fmt.Errorf("%s is already in shale.yml (%s)", name, strings.Join(path, "."))
+		}
+		return e.appendList(path, name)
+	}
+	return fmt.Errorf("unknown kind %q", kind)
+}
+
+// core is the variant's locked ansible-core when the lock still matches
+// ansible_core, otherwise the newest release that does.
+func (e *editor) core(ctx context.Context, s Settings, r *spec.Merged) (pep440.Version, error) {
+	if r.Def.AnsibleCore == "" {
+		return pep440.Version{}, fmt.Errorf("variant %s has no ansible_core", r.Name)
+	}
+	p := s.releaser(r.Def.Python.Index)
+	locked, python := "", r.Def.Python.Version
+	if lv := e.ws.locked(r.Name); lv != nil {
+		locked, python = lv.AnsibleCore, resolve.TargetPython(r.Def, lv.BaseFacts)
+	}
+	v, err := resolve.AnsibleCore(ctx, p, r.Def.AnsibleCore, locked, python)
+	if err != nil {
+		return pep440.Version{}, err
+	}
+	return pep440.Parse(v)
+}
+
+// collectionRange checks name against each variant's ansible-core and returns
+// the range to write: rng when given, else a same-major range from the newest
+// compatible version (for several variants, from the lowest of their newest to
+// the highest major).
+func (e *editor) collectionRange(ctx context.Context, s Settings, name, rng string, variants []string) (string, error) {
+	var cons *semver.Constraints
+	if rng != "" {
+		if err := spec.CheckCollectionRange(rng); err != nil {
+			return "", fmt.Errorf("%s@%s: %w", name, rng, err)
+		}
+		var err error
+		if cons, err = semver.NewConstraint(spec.NormalizeConstraint(rng)); err != nil {
+			return "", fmt.Errorf("invalid version range %q for %s: %w", rng, name, err)
+		}
+	}
+	var low, high *semver.Version
+	for _, vn := range variants {
+		r, err := e.ws.File.Merged(vn)
+		if err != nil {
+			return "", err
+		}
+		core, err := e.core(ctx, s, r)
+		if err != nil {
+			return "", err
+		}
+		_, vs, err := resolve.FindVersions(ctx, resolve.Servers(r.Def, s.galaxy), name)
+		if errors.Is(err, galaxy.ErrNotFound) || (err == nil && len(vs) == 0) {
+			var hosts []string
+			for _, g := range r.Def.Galaxy.Servers {
+				if u, err := url.Parse(g.URL); err == nil {
+					hosts = append(hosts, u.Host)
+				}
+			}
+			return "", fmt.Errorf("%s not found on %s; check the spelling (a Python package needs --python)", name, strings.Join(hosts, ", "))
+		}
+		if err != nil {
+			return "", err
+		}
+		best, requires, inRange := newestCompatible(vs, core, cons)
+		if best == nil {
+			if inRange == 0 {
+				if cons != nil {
+					return "", fmt.Errorf("no version of %s satisfies %s", name, rng)
+				}
+				return "", fmt.Errorf("%s has no published versions", name)
+			}
+			return "", fmt.Errorf("%s does not work with variant %s (ansible_core %s): every release needs ansible-core %s; nothing written",
+				name, vn, r.Def.AnsibleCore, requires)
+		}
+		if low == nil || best.LessThan(low) {
+			low = best
+		}
+		if high == nil || best.GreaterThan(high) {
+			high = best
+		}
+	}
+	if rng != "" {
+		return rng, nil
+	}
+	// From the oldest version any variant can take, up to but not including
+	// the next major after the newest: minor and patch releases still come in
+	// with shale update, a new major (which may break playbooks) does not.
+	return fmt.Sprintf(">=%s,<%d", low.String(), high.Major()+1), nil
+}
+
+// newestCompatible returns the newest release version whose requires_ansible
+// contains core and that satisfies cons (when set). It also returns the
+// requires_ansible of the newest in-range release and how many are in range.
+func newestCompatible(vs []galaxy.VersionSummary, core pep440.Version, cons *semver.Constraints) (best *semver.Version, newestRequires string, inRange int) {
+	var newest *semver.Version
+	for _, v := range vs {
+		sv, err := semver.NewVersion(v.Version)
+		if err != nil || sv.Prerelease() != "" {
+			continue
+		}
+		if cons != nil && !cons.Check(sv) {
+			continue
+		}
+		inRange++
+		if newest == nil || sv.GreaterThan(newest) {
+			newest, newestRequires = sv, v.RequiresAnsible
+		}
+		if resolve.RequiresAnsible(v.RequiresAnsible, core) && (best == nil || sv.GreaterThan(best)) {
+			best = sv
+		}
+	}
+	return best, newestRequires, inRange
+}
+
+// entryPaths are where shale.yml can define an entry of kind, under a definition.
+// A list path ends with "" in place of the name.
+func entryPaths(kind, name string) ([][]string, error) {
+	switch kind {
+	case "collection":
+		return [][]string{{"collections", name}}, nil
+	case "python":
+		return [][]string{{"python", "packages", name}}, nil
+	case "system":
+		return [][]string{{"system", "runtime", ""}, {"system", "compile", ""}}, nil
+	}
+	return nil, fmt.Errorf("unknown kind %q", kind)
+}
+
+// deleteAt removes name at path under prefix, and says whether it was there.
+func (e *editor) deleteAt(prefix, path []string, name string) (bool, error) {
+	if path[len(path)-1] == "" {
+		list := join(prefix, path[:len(path)-1]...)
+		if !e.hasItem(list, name) {
+			return false, nil
+		}
+		return true, e.edit(func(r *yaml.Node) error { spec.RemoveItem(r, list, name); return nil })
+	}
+	full := join(prefix, path...)
+	if e.at(full) == nil {
+		return false, nil
+	}
+	return true, e.edit(func(r *yaml.Node) error { spec.Delete(r, full); return nil })
+}
+
+// Remove deletes entries wherever shale.yml defines them, or with a variant only
+// under that variant.
+func Remove(ctx context.Context, ws *Workspace, s Settings, entries []Entry, variant string) (*Change, error) {
+	variant, err := scope(ws, variant)
+	if err != nil {
+		return nil, err
+	}
+	prefixes := [][]string{prefix(variant)}
+	if variant == "" {
+		for _, v := range ws.File.VariantOrder {
+			prefixes = append(prefixes, variantPath(v))
+		}
+	}
+	e := newEditor(ws)
+	for _, en := range entries {
+		if en.Kind == "" {
+			if en.Kind, err = kindIn(ws.File, en.Name); err != nil {
+				return nil, err
+			}
+		}
+		paths, err := entryPaths(en.Kind, en.Name)
+		if err != nil {
+			return nil, err
+		}
+		found, shared := false, false
+		for _, path := range paths {
+			for _, p := range prefixes {
+				ok, err := e.deleteAt(p, path, en.Name)
+				if err != nil {
+					return nil, err
+				}
+				found = found || ok
+			}
+			if variant != "" {
+				shared = shared || e.defined(path, en.Name)
+			}
+		}
+		switch {
+		case found:
+		case shared:
+			return nil, fmt.Errorf("%s is in the shared section, so every variant has it; to drop it from %s, move it into the variants that need it", en.Name, variant)
+		case variant != "":
+			return nil, fmt.Errorf("%s is not defined for variant %s", en.Name, variant)
+		default:
+			return nil, fmt.Errorf("%s is not in shale.yml", en.Name)
+		}
+	}
+	return e.finish(ctx, s)
+}
+
+// kindIn says what name is in shale.yml: a collection, a Python package or a
+// system package, wherever it is defined. More than one is ambiguous.
+func kindIn(f *spec.File, name string) (string, error) {
+	var kinds []string
+	found := func(kind string) {
+		if !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+	}
+	defs := []spec.Definition{f.Shared}
+	for _, v := range f.VariantOrder {
+		defs = append(defs, f.Variants[v].Definition)
+	}
+	for _, d := range defs {
+		if _, ok := d.Collections[name]; ok {
+			found("collection")
+		}
+		if d.Python != nil {
+			for p := range d.Python.Packages {
+				if pypi.NormalizeName(p) == pypi.NormalizeName(name) {
+					found("python")
+				}
+			}
+		}
+		if d.System != nil && (slices.ContainsFunc(d.System.Runtime, func(p spec.SystemPkg) bool { return p.Name == name }) || slices.Contains(d.System.Compile, name)) {
+			found("system")
+		}
+	}
+	switch len(kinds) {
+	case 0:
+		return "", fmt.Errorf("%s is not in shale.yml", name)
+	case 1:
+		return kinds[0], nil
+	}
+	return "", fmt.Errorf("%s is in shale.yml as more than one kind (%s); say which with --python or --system", name, strings.Join(kinds, ", "))
+}
+
+// defined says whether the shared section defines name at path.
+func (e *editor) defined(path []string, name string) bool {
+	if path[len(path)-1] == "" {
+		return e.hasItem(path[:len(path)-1], name)
+	}
+	return e.at(path) != nil
+}

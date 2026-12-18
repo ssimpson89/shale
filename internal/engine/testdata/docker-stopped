@@ -1,0 +1,6 @@
+#!/bin/sh
+case "$1 $2" in
+  "context inspect") echo "unix:///Users/x/.colima/default/docker.sock" ;;
+  "version --format") echo '{"Client":{"Version":"29.10.0","Context":"colima"}}'; echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac

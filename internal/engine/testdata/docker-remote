@@ -1,0 +1,4 @@
+#!/bin/sh
+# context endpoint is tcp://; any other call means the daemon was contacted.
+if [ "$1 $2" = "context inspect" ]; then echo "tcp://192.0.2.5:2376"; exit 0; fi
+echo "contacted: $*" >> "$CONTACT_LOG"; exec /bin/sleep 30

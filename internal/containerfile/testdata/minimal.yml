@@ -1,0 +1,4 @@
+schema: shale/v1
+base:
+  image: rockylinux/rockylinux:10
+ansible_core: ">=2.20,<2.21"

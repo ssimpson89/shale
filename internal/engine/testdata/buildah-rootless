@@ -1,0 +1,8 @@
+#!/bin/sh
+# A rootless buildah with subordinate IDs. Builtins only: PATH holds just the fakes.
+case "$1" in
+  version) echo '{"version":"1.46.1","goVersion":"go1.25.3","osArch":"linux/amd64"}' ;;
+  info) echo '{"host":{"rootless":true,"OCIRuntime":"crun"},"store":{"GraphDriverName":"overlay"}}' ;;
+  unshare) echo '         0       1000          1'; echo '         1     100000      65536' ;;
+  *) exit 1 ;;
+esac

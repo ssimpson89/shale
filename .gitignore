@@ -1,0 +1,19 @@
+# Build output
+/shale
+/dist/
+cmd/shale/shale
+*.test
+coverage.out
+*.coverprofile
+
+# shale's work directory (also has its own .gitignore)
+.shale/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local secrets
+.env
