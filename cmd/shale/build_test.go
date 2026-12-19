@@ -305,7 +305,13 @@ func TestBuildRevisionIsDirtyWithUncommittedFiles(t *testing.T) {
 		t.Skip("no git")
 	}
 	buildEnv(t)
-	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+filepath.Dir(gitPath))
+	// Link only git onto PATH: adding git's directory (often /usr/bin) would
+	// also expose a real podman or buildah and bypass the fake docker.
+	gitBin := t.TempDir()
+	if err := os.Symlink(gitPath, filepath.Join(gitBin, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", os.Getenv("PATH")+string(os.PathListSeparator)+gitBin)
 	dir := lockedProject(t)
 	git := func(args ...string) string {
 		out, err := osexec.Command(gitPath, append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...).Output()
