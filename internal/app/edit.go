@@ -432,18 +432,39 @@ func entryPaths(kind, name string) ([][]string, error) {
 
 // deleteAt removes name at path under prefix, and says whether it was there.
 func (e *editor) deleteAt(prefix, path []string, name string) (bool, error) {
+	parent := join(prefix, path[:len(path)-1]...)
 	if path[len(path)-1] == "" {
-		list := join(prefix, path[:len(path)-1]...)
-		if !e.hasItem(list, name) {
+		if !e.hasItem(parent, name) {
 			return false, nil
 		}
-		return true, e.edit(func(r *yaml.Node) error { spec.RemoveItem(r, list, name); return nil })
+		return true, e.edit(func(r *yaml.Node) error { spec.RemoveItem(r, parent, name); return nil })
 	}
-	full := join(prefix, path...)
-	if e.at(full) == nil {
+	keys := e.keysAt(parent, name, path[0] == "python")
+	if len(keys) == 0 {
 		return false, nil
 	}
-	return true, e.edit(func(r *yaml.Node) error { spec.Delete(r, full); return nil })
+	return true, e.edit(func(r *yaml.Node) error {
+		for _, k := range keys {
+			spec.Delete(r, join(parent, k))
+		}
+		return nil
+	})
+}
+
+// keysAt is the keys of the mapping at path that name stands for. A Python
+// name stands for every spelling that normalizes as it does.
+func (e *editor) keysAt(path []string, name string, python bool) []string {
+	n := e.at(path)
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	var out []string
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i].Value; k == name || python && pypi.NormalizeName(k) == pypi.NormalizeName(name) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // Remove deletes entries wherever shale.yml defines them, or with a variant only
@@ -473,8 +494,12 @@ func (e *editor) remove(en Entry, variant string) error {
 		}
 	}
 	if en.Kind == "" {
-		var err error
-		if en.Kind, err = kindIn(ws.File, en.Name); err != nil {
+		// From the text as edited so far, so an earlier pending add counts.
+		f, err := spec.Parse(e.text)
+		if err != nil {
+			return err
+		}
+		if en.Kind, err = kindIn(f, en.Name); err != nil {
 			return err
 		}
 	}
@@ -548,5 +573,5 @@ func (e *editor) defined(path []string, name string) bool {
 	if path[len(path)-1] == "" {
 		return e.hasItem(path[:len(path)-1], name)
 	}
-	return e.at(path) != nil
+	return len(e.keysAt(path[:len(path)-1], name, path[0] == "python")) > 0
 }

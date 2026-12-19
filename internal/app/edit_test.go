@@ -440,3 +440,34 @@ func TestPrepareStopsAtFirstBadEdit(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestPrepareRemoveFindsEarlierAdd(t *testing.T) {
+	ws := open(t, editYML)
+	edits := []Edit{
+		{Op: "add", Entry: Entry{Kind: "python", Name: "httpx"}},
+		{Op: "remove", Entry: Entry{Name: "httpx"}},
+	}
+	p, err := Prepare(context.Background(), ws, testSettings(nil), edits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Diff != "" {
+		t.Errorf("diff:\n%s", p.Diff)
+	}
+}
+
+func TestRemovePythonEverySpelling(t *testing.T) {
+	y := strings.Replace(editYML, "      community.general: \"13.4.0\"\n", "      community.general: \"13.4.0\"\n    python:\n      packages:\n        PyYAML:\n", 1)
+	y = strings.Replace(y, "      community.general: \"11.4.9\"\n", "      community.general: \"11.4.9\"\n    python:\n      packages:\n        pyyaml: \">=6\"\n", 1)
+	ws := open(t, y)
+	if _, err := remove1(ws, "python", "PyYAML", ""); err != nil {
+		t.Fatal(err)
+	}
+	if on := disk(t, ws); strings.Contains(strings.ToLower(on), "pyyaml") {
+		t.Errorf("a spelling remains:\n%s", on)
+	}
+	ws = open(t, y)
+	if _, err := remove1(ws, "python", "pyyaml", "default"); err != nil {
+		t.Fatalf("other spelling: %v", err)
+	}
+}
