@@ -129,7 +129,8 @@ func (m *Model) buildTable() table {
 		variants := o.Packages.Columns[2:]
 		t.cols = append(append([]string{"NAME"}, variants...), "NOTE")
 		t.flex = true
-		direct := m.direct()
+		kind := kinds[m.view]
+		direct := m.direct(kind)
 		seen := map[string]bool{}
 		for _, r := range o.Packages.Rows {
 			if r[0] != m.view {
@@ -140,23 +141,23 @@ func (m *Model) buildTable() table {
 			if m.view == "python" {
 				key = pypi.NormalizeName(key)
 			}
-			add(r[1], append(slices.Clone(r[1:]), m.note(r[1]))...).dep = !direct[key]
+			add(r[1], append(slices.Clone(r[1:]), m.note(kind, r[1]))...).dep = !direct[key]
 		}
 		// Pending adds of something not there yet get a row of their own.
 		for _, e := range m.pending {
-			if e.Op != "add" || kinds[m.view] != e.Entry.Kind || seen[e.Entry.Name] {
+			if e.Op != "add" || kind != e.Entry.Kind || seen[e.Entry.Name] {
 				continue
 			}
 			seen[e.Entry.Name] = true
 			cells := []string{e.Entry.Name}
 			for _, v := range variants {
 				c := "-"
-				if m.addsTo(e.Entry.Name, strings.ToLower(v)) {
+				if m.addsTo(kind, e.Entry.Name, strings.ToLower(v)) {
 					c = "new"
 				}
 				cells = append(cells, c)
 			}
-			add(e.Entry.Name, append(cells, m.note(e.Entry.Name))...).pending = true
+			add(e.Entry.Name, append(cells, m.note(kind, e.Entry.Name))...).pending = true
 		}
 	case "variants":
 		t.cols, t.flex = []string{"VARIANT", "ANSIBLE CORE", "PLATFORMS", "BASE"}, true
@@ -172,16 +173,16 @@ func (m *Model) buildTable() table {
 		t.cols, t.flex = []string{"CHECK", "WHERE", "PROBLEM"}, true
 		if m.err != nil {
 			for _, l := range strings.Split(strings.TrimSpace(m.err.Error()), "\n") {
-				add("", "shale.yml", "", strings.TrimSpace(l))
+				add("error", "shale.yml", "", strings.TrimSpace(l))
 			}
 		}
 		if m.ws != nil {
 			for _, st := range app.CheckSteps(m.ws) {
 				if len(st.Findings) == 0 {
-					add("", st.Name, "", "ok")
+					add("check", st.Name, "", "ok")
 				}
 				for _, f := range st.Findings {
-					add("", st.Name, f.Path, f.Message)
+					add("check", st.Name, f.Path, f.Message)
 				}
 			}
 		}
@@ -198,44 +199,53 @@ func (m *Model) buildTable() table {
 	return t
 }
 
-// addsTo says whether a pending add puts name in variant.
-func (m *Model) addsTo(name, variant string) bool {
+// addsTo says whether a pending add puts name of kind in variant.
+func (m *Model) addsTo(kind, name, variant string) bool {
 	return slices.ContainsFunc(m.pending, func(e app.Edit) bool {
-		return e.Op == "add" && e.Entry.Name == name && (e.Variant == "" || e.Variant == variant)
+		return e.Op == "add" && e.Entry.Kind == kind && e.Entry.Name == name && (e.Variant == "" || e.Variant == variant)
 	})
 }
 
-// direct is the names (Python ones normalized) that shale.yml itself lists
-// in any variant. The other rows are dependencies.
-func (m *Model) direct() map[string]bool {
-	out := map[string]bool{"ansible-core": true, "ansible-runner": true}
+// direct is the names of kind (Python ones normalized) that shale.yml itself
+// lists in any variant. The other rows are dependencies.
+func (m *Model) direct(kind string) map[string]bool {
+	out := map[string]bool{}
+	if kind == "python" {
+		out["ansible-core"], out["ansible-runner"] = true, true
+	}
 	for _, v := range m.ws.File.VariantNames() {
 		r, err := m.ws.File.Merged(v)
 		if err != nil {
 			continue
 		}
-		for n := range r.Def.Collections {
-			out[n] = true
-		}
-		for n := range r.Def.Python.Packages {
-			out[pypi.NormalizeName(n)] = true
-		}
-		for _, p := range r.Def.System.Runtime {
-			out[p.Name] = true
-		}
-		for _, n := range r.Def.System.Compile {
-			out[n] = true
+		switch kind {
+		case "collection":
+			for n := range r.Def.Collections {
+				out[n] = true
+			}
+		case "python":
+			for n := range r.Def.Python.Packages {
+				out[pypi.NormalizeName(n)] = true
+			}
+		case "system":
+			for _, p := range r.Def.System.Runtime {
+				out[p.Name] = true
+			}
+			for _, n := range r.Def.System.Compile {
+				out[n] = true
+			}
 		}
 	}
 	return out
 }
 
 // note is the NOTE column: pending changes first, then the newest release
-// shale.yml keeps out (enter shows the whole story).
-func (m *Model) note(name string) string {
+// shale.yml keeps out (enter shows the whole story). Adds and removes count
+// for name of kind only; updates go by name.
+func (m *Model) note(kind, name string) string {
 	var parts []string
 	for _, e := range m.pending {
-		if e.Entry.Name == name && !slices.Contains(parts, "pending "+e.Op) {
+		if e.Entry.Name == name && (e.Op == "update" || e.Entry.Kind == kind) && !slices.Contains(parts, "pending "+e.Op) {
 			parts = append(parts, "pending "+e.Op)
 		}
 	}
@@ -621,29 +631,13 @@ func (m *Model) modal(title string, keys [][2]string, section, body string) stri
 
 func (m *Model) viewAdd() string {
 	a := m.add
-	var b []string
-	b = append(b, "", " "+keyStyle.Render("name")+"  "+m.input.View(), "")
-	nameW := 24
-	head := " " + pad("VARIANT", nameW)
-	b = append(b, hdrStyle.Render(head))
-	for i, v := range a.variants {
-		box := "[ ]"
-		if a.on[i] {
-			box = "[x]"
-		}
-		line := " " + pad(v, nameW) + box
-		if i == a.col {
-			line = selStyle.Render(pad(line, min(m.w, nameW+8)))
-		}
-		b = append(b, line)
-	}
-	b = append(b, "")
+	var tail []string
 	switch {
 	case m.busy != "":
-		b = append(b, accentFg.Render(" "+m.activity()+"  (esc cancels)"))
+		tail = append(tail, accentFg.Render(" "+m.activity()+"  (esc cancels)"))
 	case a.err != "":
 		for _, l := range strings.Split(a.err, "\n") {
-			b = append(b, errStyle.Render(ansi.Truncate(" "+l, m.w, "…")))
+			tail = append(tail, errStyle.Render(ansi.Truncate(" "+l, m.w, "…")))
 		}
 	default:
 		hint := []string{" Type name or name@range."}
@@ -652,9 +646,32 @@ func (m *Model) viewAdd() string {
 		}
 		hint = append(hint, " With every variant ticked it goes in the shared section.")
 		for _, l := range hint {
-			b = append(b, dimStyle.Render(ansi.Truncate(l, m.w, "…")))
+			tail = append(tail, dimStyle.Render(ansi.Truncate(l, m.w, "…")))
 		}
 	}
+	b := []string{"", " " + keyStyle.Render("name") + "  " + m.input.View(), ""}
+	nameW := 24
+	// The variants scroll with the cursor in whatever the name, the header
+	// and the lines under them leave.
+	from, to := window(a.col, len(a.variants), m.h-4-5-len(tail))
+	head := " " + pad("VARIANT", nameW)
+	if to-from < len(a.variants) {
+		head += fmt.Sprintf("%d-%d of %d", from+1, to, len(a.variants))
+	}
+	b = append(b, hdrStyle.Render(head))
+	for i := from; i < to; i++ {
+		box := "[ ]"
+		if a.on[i] {
+			box = "[x]"
+		}
+		line := " " + pad(a.variants[i], nameW) + box
+		if i == a.col {
+			line = selStyle.Render(pad(line, min(m.w, nameW+8)))
+		}
+		b = append(b, line)
+	}
+	b = append(b, "")
+	b = append(b, tail...)
 	return m.modal("add "+a.kind, [][2]string{{"tab", "variant"}, {"space", "tick"}, {"enter", "add"}, {"esc", "cancel"}},
 		"", strings.Join(b, "\n"))
 }
@@ -679,8 +696,21 @@ func (m *Model) viewBuild() string {
 	if !b.running {
 		keys = [][2]string{{"b", "rebuild"}, {"l", "full log"}, {"esc", "back"}}
 	}
+	// The steps scroll with the cursor in at most half the frame when they do
+	// not all fit, so the selected step's log always has room.
+	h := max(1, m.h-4)
+	size := len(b.steps)
+	if size > h/2 {
+		size = max(1, h/2)
+	}
+	from, to := window(b.cursor, len(b.steps), size)
+	section := "steps"
+	if to-from < len(b.steps) {
+		section = fmt.Sprintf("steps %d-%d of %d", from+1, to, len(b.steps))
+	}
 	var lines []string
-	for i, st := range b.steps {
+	for i := from; i < to; i++ {
+		st := b.steps[i]
 		note := ""
 		if len(st.log) > 0 && st.state == "running" {
 			note = st.log[len(st.log)-1]
@@ -695,7 +725,6 @@ func (m *Model) viewBuild() string {
 		}
 		lines = append(lines, line)
 	}
-	h := max(1, m.h-4)
 	logH := h - len(lines) - 1
 	if logH > 0 && b.cursor < len(b.steps) {
 		st := b.steps[b.cursor]
@@ -705,7 +734,7 @@ func (m *Model) viewBuild() string {
 			lines = append(lines, dimStyle.Render(ansi.Truncate(" "+l, m.w, "…")))
 		}
 	}
-	return m.modal(title, keys, "steps", strings.Join(lines, "\n"))
+	return m.modal(title, keys, section, strings.Join(lines, "\n"))
 }
 
 func mark(state string) string {
@@ -728,6 +757,14 @@ func stateWord(state string) string {
 		return state
 	}
 	return ""
+}
+
+// window is the part [from, to) of n rows that shows in size lines, with
+// cursor in the middle when it can be.
+func window(cursor, n, size int) (from, to int) {
+	size = max(1, min(size, n))
+	from = max(0, min(cursor-size/2, n-size))
+	return from, min(n, from+size)
 }
 
 // pad pads s with spaces to width w (by display width).

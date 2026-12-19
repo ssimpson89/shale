@@ -16,6 +16,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/term"
 	"github.com/ssimpson89/shale/internal/app"
 	"github.com/ssimpson89/shale/internal/galaxy"
 )
@@ -89,8 +90,10 @@ type Model struct {
 
 	pending   []app.Edit
 	preview   *app.Preview
-	busy      string    // what is running in the background, "" for nothing
-	busySince time.Time // when busy started, for the elapsed time
+	proposing []app.Edit // what the running propose works out
+	fromAdd   bool       // and whether the add screen asked for it
+	busy      string     // what is running in the background, "" for nothing
+	busySince time.Time  // when busy started, for the elapsed time
 	stopBusy  context.CancelFunc
 	gen       int    // bumped on reload, so stale results are dropped
 	status    string // one line under the table
@@ -209,6 +212,7 @@ func (m *Model) propose(edits []app.Edit, fromAdd bool) tea.Cmd {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.busy, m.busySince, m.stopBusy = "resolving versions", time.Now(), cancel
+	m.proposing, m.fromAdd = edits, fromAdd
 	ws, s, gen := m.ws, m.s, m.gen
 	return tea.Batch(func() tea.Msg {
 		defer cancel()
@@ -515,7 +519,7 @@ func (m *Model) remove() tea.Cmd {
 		m.setError("x removes a collection, Python package or system package")
 		return nil
 	}
-	if undone, ok := m.without(name); ok {
+	if undone, ok := m.without(kind, name); ok {
 		return m.propose(undone, false)
 	}
 	if m.tbl.rows[m.cursor].dep {
@@ -525,11 +529,11 @@ func (m *Model) remove() tea.Cmd {
 	return m.propose(append(slices.Clone(m.pending), app.Edit{Op: "remove", Entry: app.Entry{Kind: kind, Name: name}}), false)
 }
 
-// without is the pending list less the adds and removes of name, and whether
-// there were any.
-func (m *Model) without(name string) ([]app.Edit, bool) {
+// without is the pending list less the adds and removes of name of kind, and
+// whether there were any.
+func (m *Model) without(kind, name string) ([]app.Edit, bool) {
 	out := slices.DeleteFunc(slices.Clone(m.pending), func(e app.Edit) bool {
-		return (e.Op == "add" || e.Op == "remove") && e.Entry.Name == name
+		return (e.Op == "add" || e.Op == "remove") && e.Entry.Kind == kind && e.Entry.Name == name
 	})
 	return out, len(out) < len(m.pending)
 }
@@ -559,10 +563,16 @@ func (m *Model) toggleUpdate(name string) tea.Cmd {
 // details opens what the selected row is and why it is there.
 func (m *Model) details() {
 	name := m.selected()
-	if name == "" || m.ws == nil {
-		if m.view == "problems" && m.err != nil {
+	if m.view == "problems" {
+		switch {
+		case name == "error" && m.err != nil:
 			m.openPager("problems", m.err.Error())
+		case name != "":
+			m.openPager("problems", strings.Join(m.tbl.rows[m.cursor].cells, "\n"))
 		}
+		return
+	}
+	if name == "" || m.ws == nil {
 		return
 	}
 	var b strings.Builder
@@ -576,8 +586,6 @@ func (m *Model) details() {
 		writeTable(&b, o.Variants)
 		b.WriteString("\n")
 		writeTable(&b, o.Packages)
-	case "problems":
-		b.WriteString(strings.Join(m.tbl.rows[m.cursor].cells, "\n"))
 	default:
 		fmt.Fprintf(&b, "%s\n\n", name)
 		lines, err := app.Sources(m.ws, name, "")
@@ -656,7 +664,4 @@ func checkName(kind, name string) error {
 }
 
 // IsTerminal reports whether f is a terminal, for shale ui to refuse a pipe.
-func IsTerminal(f *os.File) bool {
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
+func IsTerminal(f *os.File) bool { return term.IsTerminal(f.Fd()) }

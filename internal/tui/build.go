@@ -96,6 +96,7 @@ func (m *Model) startBuild() tea.Cmd {
 	}
 	s, dir := m.s, m.o.Dir
 	go func() {
+		defer close(b.events) // so a reader whose finish another took still ends
 		defer unlock()
 		defer cancel()
 		b.events <- buildMsg{kind: "finish", err: runBuild(ctx, dir, s, opts, stale, run, b.events)}
@@ -189,7 +190,12 @@ func (w *lineWriter) flush() {
 
 func (m *Model) listen() tea.Cmd {
 	ch := m.build.events
-	return func() tea.Msg { return <-ch }
+	return func() tea.Msg {
+		if msg, ok := <-ch; ok {
+			return msg
+		}
+		return nil
+	}
 }
 
 func (m *Model) onBuild(msg buildMsg) tea.Cmd {
@@ -257,9 +263,7 @@ func (m *Model) onBuild(msg buildMsg) tea.Cmd {
 			b.steps[0].log = append(b.steps[0].log, "error: "+msg.err.Error())
 			b.steps[0].state = "failed"
 		}
-		if m.busy == "" && len(m.pending) == 0 {
-			m.reload() // the build may have rewritten shale.lock
-		}
+		cmd := m.reread()
 		var failed []string
 		for i := len(b.steps) - 1; i >= 0; i-- {
 			st := b.steps[i]
@@ -282,9 +286,29 @@ func (m *Model) onBuild(msg buildMsg) tea.Cmd {
 		default:
 			m.setError("build failed: " + msg.err.Error())
 		}
-		return nil
+		return cmd
 	}
 	return m.listen()
+}
+
+// reread reads shale.yml and shale.lock again after a build, which may have
+// written shale.lock, and works the pending changes out again against them:
+// a preview of the old files could not be written.
+func (m *Model) reread() tea.Cmd {
+	edits, fromAdd := m.pending, false
+	if m.busy != "" {
+		if m.stopBusy != nil {
+			m.stopBusy()
+		}
+		if !m.fromAdd || m.mode == adding { // else esc cancelled that add
+			edits, fromAdd = m.proposing, m.fromAdd
+		}
+	}
+	m.reload()
+	if len(edits) == 0 {
+		return nil
+	}
+	return m.propose(edits, fromAdd)
 }
 
 // keyBuild handles the keys of the build screen; ok is false for keys it

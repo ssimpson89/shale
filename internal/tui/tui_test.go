@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -570,5 +571,168 @@ func TestBuildTestsFailedSaysSo(t *testing.T) {
 	}
 	if s := screen(m); !strings.Contains(s, "log › build default") || len(strings.Split(m.View().Content, "\n")) != 24 {
 		t.Errorf("screen:\n%s", s)
+	}
+}
+
+// manyVariants is testYML with n more variants, extra0 to extra<n-1>.
+func manyVariants(n int) string {
+	y := testYML
+	for i := range n {
+		y += fmt.Sprintf("  extra%d:\n    base:\n      image: rockylinux/rockylinux:10\n    ansible_core: \">=2.20.0,<2.21\"\n", i)
+	}
+	return y
+}
+
+func selectRow(t *testing.T, m *Model, key string) {
+	t.Helper()
+	m.refresh()
+	for i, r := range m.tbl.rows {
+		if r.key == key {
+			m.cursor = i
+			return
+		}
+	}
+	t.Fatalf("no row %q in %s", key, m.view)
+}
+
+func drain(m *Model) tea.Cmd {
+	for msg := range m.build.events {
+		cmd := m.onBuild(msg)
+		m.refresh()
+		if msg.kind == "finish" {
+			return cmd
+		}
+	}
+	return nil
+}
+
+func TestBuildEventsEndWhenFinishIsTaken(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	m.o.Build = func(context.Context, *app.Workspace, app.Settings, app.BuildOptions, func(*app.BuildOutput)) error {
+		return nil
+	}
+	press(m, "b")
+	done := make(chan struct{})
+	go func() {
+		for range m.build.events { // takes the finish, as a stray listen can
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("events never closed after finish")
+	}
+	if msg := m.listen()(); msg != nil {
+		t.Errorf("listen after the end gave %v", msg)
+	}
+}
+
+func TestPendingStaysWritableAfterBuildWritesLock(t *testing.T) {
+	m, dir := newModel(t, testYML)
+	m.o.Build = func(context.Context, *app.Workspace, app.Settings, app.BuildOptions, func(*app.BuildOutput)) error {
+		return nil
+	}
+	m.switchView("python")
+	selectRow(t, m, "boto3")
+	press(m, "x")
+	press(m, "b")
+	cmd := drain(m)
+	if _, err := os.Stat(filepath.Join(dir, "shale.lock")); err != nil {
+		t.Fatalf("build did not write shale.lock: %v", err)
+	}
+	if cmd == nil {
+		t.Fatal("pending changes not worked out again")
+	}
+	m.Update(cmd())
+	if len(m.pending) != 1 {
+		t.Fatalf("pending %v status %q", m.pending, m.status)
+	}
+	m.switchView("python")
+	press(m, "r", "enter")
+	if strings.Contains(disk(t, dir), "boto3") || m.failed {
+		t.Errorf("status %q, shale.yml:\n%s", m.status, disk(t, dir))
+	}
+}
+
+func TestPendingMatchesKindAndName(t *testing.T) {
+	y := strings.Replace(testYML, "    - rsync\n", "    - rsync\n    - docker\n", 1)
+	y = strings.Replace(y, "    boto3:\n", "    boto3:\n    docker:\n", 1)
+	m, _ := newModel(t, y)
+	m.switchView("python")
+	selectRow(t, m, "docker")
+	press(m, "x")
+	m.switchView("system")
+	selectRow(t, m, "docker")
+	if note := m.tbl.rows[m.cursor].cells[len(m.tbl.cols)-1]; note != "" {
+		t.Errorf("system docker shows the python change: %q", note)
+	}
+	press(m, "x")
+	if len(m.pending) != 2 || m.pending[1].Entry.Kind != "system" {
+		t.Errorf("pending %+v status %q", m.pending, m.status)
+	}
+	press(m, "x")
+	if len(m.pending) != 1 || m.pending[0].Entry.Kind != "python" {
+		t.Errorf("taking back the system remove: pending %+v", m.pending)
+	}
+}
+
+func TestDirectIsPerKind(t *testing.T) {
+	y := strings.Replace(testYML, "    - rsync\n", "    - rsync\n    - docker\n", 1)
+	m, _ := newModel(t, y)
+	vl := &lock.VariantLock{Python: map[string]*lock.PythonLock{"linux/amd64": {Wheels: []lock.PythonPin{{Name: "boto3", Version: "1.0"}, {Name: "docker", Version: "7.0"}}}}}
+	m.ws.Lock = &lock.Lock{Schema: lock.Schema, Variants: map[string]*lock.VariantLock{"default": vl, "legacy": vl}}
+	m.switchView("python")
+	selectRow(t, m, "docker")
+	if !m.tbl.rows[m.cursor].dep {
+		t.Error("python docker is marked direct because of the system package")
+	}
+}
+
+func TestEnterOpensProblem(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	m.switchView("problems")
+	m.refresh()
+	press(m, "enter")
+	if m.mode != pager || !strings.Contains(screen(m), m.tbl.rows[0].cells[0]) {
+		t.Errorf("mode %d screen:\n%s", m.mode, screen(m))
+	}
+}
+
+func TestDevNullIsNotATerminal(t *testing.T) {
+	f, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if IsTerminal(f) {
+		t.Error("/dev/null counted as a terminal")
+	}
+}
+
+func TestAddVariantsScroll(t *testing.T) {
+	m, _ := newModel(t, manyVariants(30))
+	press(m, "a")
+	for range 25 {
+		press(m, "tab")
+	}
+	s := screen(m)
+	if !strings.Contains(s, "extra23") || !strings.Contains(s, "of 32") || len(strings.Split(s, "\n")) != 24 {
+		t.Errorf("selected variant not shown:\n%s", s)
+	}
+}
+
+func TestBuildStepsScroll(t *testing.T) {
+	m, _ := newModel(t, manyVariants(30))
+	b := &buildState{title: "many"}
+	for _, v := range m.ws.File.VariantNames() {
+		b.steps = append(b.steps, step{name: "build " + v, state: "ok", log: []string{"log of " + v}})
+	}
+	b.cursor = 27
+	m.build = b
+	m.switchView("builds")
+	s := screen(m)
+	if !strings.Contains(s, "build extra25 ") || !strings.Contains(s, "log of extra25") || len(strings.Split(s, "\n")) != 24 {
+		t.Errorf("selected step or its log not shown:\n%s", s)
 	}
 }
