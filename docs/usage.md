@@ -82,10 +82,11 @@ has a `.gitignore` of `*`.
 view (collections, python, system, variants, problems, builds), `/` filters,
 `?` lists every key and `q` quits. The package tables have a column per
 variant, and the note column shows pending changes and newer releases that
-shale.yml keeps out. `enter` shows what asked for an entry. `a` adds (type
-`name` or `name@range`; tab and space pick the variants), `x` removes, `u`
-updates the selected entry and `U` everything. These collect as pending
-changes and write nothing: `r` shows the shale.yml diff and what moves in
+shale.yml keeps out. Faint rows are dependencies that shale.yml does not name.
+`enter` shows what asked for an entry. `a` adds (type `name` or `name@range`;
+tab and space pick the variants), `x` removes, `u` updates the selected entry
+and `U` everything; pressing `x`, `u` or `U` again takes the change back.
+These collect as pending changes and write nothing: `r` shows the shale.yml diff and what moves in
 shale.lock, and `enter` there writes both, `esc` goes back and `d` discards.
 `b` builds every variant for this machine and tests the images, as `shale
 build` does; the builds view shows each step with its state and time and the

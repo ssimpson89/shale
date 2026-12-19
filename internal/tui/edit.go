@@ -45,6 +45,9 @@ func (m *Model) keyAdd(k tea.KeyPressMsg) tea.Cmd {
 	switch k.String() {
 	case "esc":
 		m.mode = browse
+		if m.stopBusy != nil {
+			m.stopBusy() // the result is dropped when it comes
+		}
 		return nil
 	case "tab":
 		a.col = (a.col + 1) % len(a.on)
@@ -131,6 +134,10 @@ func (m *Model) write() {
 	if m.preview == nil || !m.usable() {
 		return
 	}
+	if m.build != nil && m.build.running {
+		m.setError("a build is running; write when it finishes, or s on :builds stops it")
+		return
+	}
 	unlock, err := m.ws.Exclusive()
 	if err != nil {
 		m.showError(err)
@@ -173,14 +180,15 @@ func (m *Model) files() int {
 // what moves in shale.lock.
 func (m *Model) openReview() {
 	var b strings.Builder
-	rule := func(title string) { b.WriteString(titledRule(title, m.w) + "\n") }
-	rule("pending")
+	heading := func(title string) { b.WriteString(" " + hdrStyle.Render(title) + "\n") }
+	heading("Pending changes")
 	for _, e := range m.pending {
-		b.WriteString(" " + describe(e) + "\n")
+		b.WriteString("   " + describe(e) + "\n")
 	}
-	rule("shale.yml")
+	b.WriteString("\n")
+	heading("shale.yml")
 	if m.preview.Diff == "" {
-		b.WriteString(" no change\n")
+		b.WriteString("   no change\n")
 	}
 	for _, l := range diffBody(m.preview.Diff) {
 		switch {
@@ -193,12 +201,17 @@ func (m *Model) openReview() {
 		}
 		b.WriteString(" " + l + "\n")
 	}
-	rule("shale.lock")
-	if m.preview.Lock == nil || !m.preview.Lock.Changed {
-		b.WriteString(" no change\n")
-	} else {
+	b.WriteString("\n")
+	heading("shale.lock")
+	switch {
+	case m.preview.Lock == nil || !m.preview.Lock.Changed:
+		b.WriteString("   no change\n")
+	case len(m.preview.Lock.Summary) == 0:
+		b.WriteString("   no versions move; only recorded details change\n")
+	}
+	if m.preview.Lock != nil {
 		for _, l := range m.preview.Lock.Summary {
-			b.WriteString(" " + l + "\n")
+			b.WriteString("   " + l + "\n")
 		}
 	}
 	m.pgName = "review"
@@ -223,7 +236,7 @@ func diffBody(d string) []string {
 func describe(e app.Edit) string {
 	where := "every variant"
 	if e.Variant != "" {
-		where = e.Variant
+		where = "variant " + e.Variant
 	}
 	switch e.Op {
 	case "add":
@@ -231,7 +244,7 @@ func describe(e app.Edit) string {
 		if e.Entry.Range != "" {
 			s += " " + e.Entry.Range
 		}
-		return s + " (" + where + ")"
+		return s + " to " + where
 	case "remove":
 		return "remove " + e.Entry.Name
 	case "update":

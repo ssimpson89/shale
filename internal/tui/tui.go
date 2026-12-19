@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
@@ -36,8 +37,15 @@ func Run(ctx context.Context, o Options) error {
 	m := New(o)
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 	final, err := p.Run()
-	if fm, ok := final.(*Model); ok && fm.cancel != nil {
-		fm.cancel() // stop a build still running
+	if fm, ok := final.(*Model); ok && fm.build != nil && fm.build.running {
+		// Stop the build and wait for it, so no engine process outlives shale.
+		fmt.Fprintln(os.Stderr, "stopping the build…")
+		fm.cancel()
+		for msg := range fm.build.events {
+			if msg.kind == "finish" {
+				break
+			}
+		}
 	}
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
 		return ctx.Err()
@@ -79,12 +87,16 @@ type Model struct {
 	filter                 string
 	tbl                    table
 
-	pending []app.Edit
-	preview *app.Preview
-	busy    string // what is running in the background, "" for nothing
-	gen     int    // bumped on reload, so stale results are dropped
-	status  string // one line under the table
-	failed  bool   // status is an error
+	pending   []app.Edit
+	preview   *app.Preview
+	busy      string    // what is running in the background, "" for nothing
+	busySince time.Time // when busy started, for the elapsed time
+	stopBusy  context.CancelFunc
+	gen       int    // bumped on reload, so stale results are dropped
+	status    string // one line under the table
+	failed    bool   // status is an error
+	ticking   bool   // a tick loop is running
+	jump      string // select this row at the next refresh
 
 	add     addState
 	held    map[string][]string // name -> lines from app.Held
@@ -115,7 +127,7 @@ func New(o Options) *Model {
 // reload reads shale.yml and shale.lock again and drops pending changes.
 func (m *Model) reload() {
 	m.gen++
-	m.pending, m.preview, m.busy, m.looking = nil, nil, "", false
+	m.pending, m.preview, m.busy = nil, nil, ""
 	m.ws, m.err = nil, nil
 	ws, err := app.Read(m.o.Dir)
 	if err != nil {
@@ -149,29 +161,29 @@ func firstLine(s string) string {
 	return line
 }
 
-// Init starts the lookup of newer releases.
+// Init starts the lookup of newer releases. It outlives reloads and writes:
+// the notes it brings are keyed by name, and a little stale is fine.
 func (m *Model) Init() tea.Cmd {
-	if m.o.NoHeld || m.ws == nil {
+	if m.o.NoHeld || m.ws == nil || m.looking {
 		return nil
 	}
 	held := m.o.Held
 	if held == nil {
 		held = app.Held
 	}
-	dir, s, gen := m.o.Dir, m.s, m.gen
+	dir, s := m.o.Dir, m.s
 	m.looking = true
 	return func() tea.Msg {
 		ws, err := app.Read(dir) // its own copy: a write may change the UI's
 		if err != nil {
-			return heldMsg{gen, nil, err}
+			return heldMsg{nil, err}
 		}
 		lines, err := held(context.Background(), ws, s, nil)
-		return heldMsg{gen, lines, err}
+		return heldMsg{lines, err}
 	}
 }
 
 type heldMsg struct {
-	gen   int
 	lines []string
 	err   error
 }
@@ -190,15 +202,29 @@ func (m *Model) propose(edits []app.Edit, fromAdd bool) tea.Cmd {
 	if !m.usable() {
 		return nil
 	}
-	m.busy = "resolving versions"
-	ws, s, gen := m.ws, m.s, m.gen
-	return func() tea.Msg {
-		if len(edits) == 0 {
-			return previewMsg{gen: gen, fromAdd: fromAdd}
-		}
-		p, err := app.Prepare(context.Background(), ws, s, edits)
-		return previewMsg{gen, edits, p, err, fromAdd}
+	if len(edits) == 0 {
+		m.pending, m.preview = nil, nil
+		m.setStatus("no pending changes")
+		return nil
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.busy, m.busySince, m.stopBusy = "resolving versions", time.Now(), cancel
+	ws, s, gen := m.ws, m.s, m.gen
+	return tea.Batch(func() tea.Msg {
+		defer cancel()
+		p, err := app.Prepare(ctx, ws, s, edits)
+		return previewMsg{gen, edits, p, err, fromAdd}
+	}, m.startTick())
+}
+
+// startTick starts the once-a-second redraw that keeps elapsed times moving,
+// unless it is already running.
+func (m *Model) startTick() tea.Cmd {
+	if m.ticking {
+		return nil
+	}
+	m.ticking = true
+	return tick()
 }
 
 // Update handles one message.
@@ -214,9 +240,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.w, m.h = msg.Width, msg.Height
 		m.sizePager()
 	case heldMsg:
-		if msg.gen != m.gen {
-			return nil
-		}
 		m.looking = false
 		if msg.err != nil {
 			m.setError("could not look for newer releases: " + msg.err.Error())
@@ -227,7 +250,11 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		if msg.gen != m.gen {
 			return nil
 		}
-		m.busy = ""
+		m.busy, m.stopBusy = "", nil
+		if msg.fromAdd && m.mode != adding {
+			m.setStatus("add cancelled") // esc while it resolved
+			return nil
+		}
 		if msg.err != nil {
 			if msg.fromAdd {
 				m.add.err = msg.err.Error()
@@ -239,17 +266,19 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.pending, m.preview = msg.edits, msg.p
 		if msg.fromAdd {
 			m.mode = browse
+			m.jump = msg.edits[len(msg.edits)-1].Entry.Name
 		}
-		m.setStatus(fmt.Sprintf("%d pending; r to review and write", len(m.pending)))
-		if len(m.pending) == 0 {
-			m.setStatus("pending changes discarded")
+		m.setStatus(plural(len(m.pending), "pending change") + "; r to review and write")
+		if m.files() == 0 {
+			m.setStatus(plural(len(m.pending), "pending change") + ", but shale.yml and shale.lock would stay as they are")
 		}
 	case buildMsg:
 		return m.onBuild(msg)
 	case tickMsg:
-		if m.build != nil && m.build.running {
+		if m.busy != "" || (m.build != nil && m.build.running) {
 			return tick()
 		}
+		m.ticking = false
 	case tea.KeyPressMsg:
 		return m.key(msg)
 	}
@@ -290,6 +319,12 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		switch key {
 		case "esc", "q", "enter":
 			m.mode = browse
+			return nil
+		case "g", "home":
+			m.pg.GotoTop()
+			return nil
+		case "G", "end":
+			m.pg.GotoBottom()
 			return nil
 		}
 		var cmd tea.Cmd
@@ -346,9 +381,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "u":
 		return m.updateOne()
 	case "U":
-		if !m.hasEdit("update", "*") {
-			return m.propose(append(slices.Clone(m.pending), app.Edit{Op: "update", Entry: app.Entry{Name: "*"}}), false)
-		}
+		return m.toggleUpdate("*")
 	case "r":
 		if len(m.pending) == 0 {
 			m.setStatus("no pending changes")
@@ -467,7 +500,7 @@ func (m *Model) selected() string {
 	if m.cursor < 0 || m.cursor >= len(m.tbl.rows) {
 		return ""
 	}
-	return m.tbl.keys[m.cursor]
+	return m.tbl.rows[m.cursor].key
 }
 
 func (m *Model) hasEdit(op, name string) bool {
@@ -484,6 +517,10 @@ func (m *Model) remove() tea.Cmd {
 	}
 	if undone, ok := m.without(name); ok {
 		return m.propose(undone, false)
+	}
+	if m.tbl.rows[m.cursor].dep {
+		m.setError(name + " is a dependency, not in shale.yml; enter shows what pulls it in")
+		return nil
 	}
 	return m.propose(append(slices.Clone(m.pending), app.Edit{Op: "remove", Entry: app.Entry{Kind: kind, Name: name}}), false)
 }
@@ -506,7 +543,14 @@ func (m *Model) updateOne() tea.Cmd {
 	case kinds[m.view] == "" || name == "":
 		m.setError("u updates the selected collection or Python package; U updates everything")
 		return nil
-	case m.hasEdit("update", name):
+	}
+	return m.toggleUpdate(name)
+}
+
+// toggleUpdate adds an update of name ("*" for everything) to the pending
+// changes, or takes a pending one back.
+func (m *Model) toggleUpdate(name string) tea.Cmd {
+	if m.hasEdit("update", name) {
 		return m.propose(slices.DeleteFunc(slices.Clone(m.pending), func(e app.Edit) bool { return e.Op == "update" && e.Entry.Name == name }), false)
 	}
 	return m.propose(append(slices.Clone(m.pending), app.Edit{Op: "update", Entry: app.Entry{Name: name}}), false)
@@ -533,7 +577,7 @@ func (m *Model) details() {
 		b.WriteString("\n")
 		writeTable(&b, o.Packages)
 	case "problems":
-		b.WriteString(strings.Join(m.tbl.rows[m.cursor], "\n"))
+		b.WriteString(strings.Join(m.tbl.rows[m.cursor].cells, "\n"))
 	default:
 		fmt.Fprintf(&b, "%s\n\n", name)
 		lines, err := app.Sources(m.ws, name, "")

@@ -94,6 +94,7 @@ func newModel(t *testing.T, y string) (*Model, string) {
 		t.Fatal(err)
 	}
 	m := New(Options{Dir: dir, Settings: settings(), NoHeld: true})
+	m.ticking = true // no once-a-second redraw: commands come back alone
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, dir
 }
@@ -123,10 +124,9 @@ func press(m *Model, keys ...string) {
 	for _, k := range keys {
 		_, cmd := m.Update(keyMsg(k))
 		if cmd != nil && (strings.Contains(k, "enter") || len(k) == 1) {
-			if msg := cmd(); msg != nil {
-				if _, ok := msg.(previewMsg); ok {
-					m.Update(msg)
-				}
+			switch msg := cmd().(type) {
+			case previewMsg, buildMsg:
+				m.Update(msg)
 			}
 		}
 	}
@@ -222,8 +222,8 @@ func TestFilter(t *testing.T) {
 	m, _ := newModel(t, testYML)
 	press(m, "/")
 	typeText(m, "posix")
-	if len(m.tbl.rows) != 1 || m.tbl.keys[0] != "ansible.posix" {
-		t.Fatalf("rows %v", m.tbl.keys)
+	if len(m.tbl.rows) != 1 || m.tbl.rows[0].key != "ansible.posix" {
+		t.Fatalf("rows %v", m.tbl.rows)
 	}
 	press(m, "enter")
 	if m.filter != "posix" || !strings.Contains(screen(m), "collections /posix") {
@@ -250,7 +250,7 @@ func TestRemoveReviewWrite(t *testing.T) {
 	if disk(t, dir) != before {
 		t.Fatal("x wrote shale.yml")
 	}
-	if s := screen(m); !strings.Contains(s, "Pending   1 change") || !strings.Contains(s, "pending - remove") {
+	if s := screen(m); !strings.Contains(s, "Pending   1 change") || !strings.Contains(s, "pending remove") {
 		t.Errorf("screen:\n%s", s)
 	}
 	press(m, "r")
@@ -258,7 +258,7 @@ func TestRemoveReviewWrite(t *testing.T) {
 		t.Fatalf("mode %d", m.mode)
 	}
 	s := screen(m)
-	for _, want := range []string{"review › 2 files will change", "-    boto3:", "remove boto3", "shale.lock"} {
+	for _, want := range []string{"review: 2 files will change", "-    boto3:", "remove boto3", "shale.lock"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("review lacks %q:\n%s", want, s)
 		}
@@ -471,5 +471,104 @@ func TestParseHeld(t *testing.T) {
 	got := parseHeld(m.ws, []string{"legacy: community.general 12.0.0 available; shale.yml pins 11.4.9", "default: ansible-core 2.21.0 available; shale.yml allows >=2.20.0,<2.21"})
 	if got["community.general"][0] != "legacy: 12.0.0 available; shale.yml pins 11.4.9" || len(got["ansible-core"]) != 1 {
 		t.Errorf("%v", got)
+	}
+}
+
+func TestEscWhileAddResolvesDropsIt(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	press(m, "a")
+	typeText(m, "community.vyos")
+	_, cmd := m.Update(keyMsg("enter"))
+	if m.busy == "" || cmd == nil {
+		t.Fatal("enter did not start resolving")
+	}
+	press(m, "esc")
+	m.Update(cmd()) // the result comes after esc
+	if len(m.pending) != 0 || m.busy != "" || m.mode != browse || m.status != "add cancelled" {
+		t.Errorf("pending %v busy %q mode %d status %q", m.pending, m.busy, m.mode, m.status)
+	}
+}
+
+func TestHeldSurvivesWrite(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	m.looking = true // a lookup started before the write
+	m.switchView("python")
+	m.refresh()
+	press(m, "x", "r", "enter")
+	m.Update(heldMsg{lines: []string{"default: proxmoxer 3.0.0 available; shale.yml allows >=2.3"}})
+	if m.looking || len(m.held["proxmoxer"]) != 1 {
+		t.Fatalf("looking %v held %v", m.looking, m.held)
+	}
+	if s := screen(m); !strings.Contains(s, "newer: default 3.0.0") {
+		t.Errorf("note missing:\n%s", s)
+	}
+}
+
+func TestDependenciesAreFaint(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	vl := &lock.VariantLock{Python: map[string]*lock.PythonLock{"linux/amd64": {Wheels: []lock.PythonPin{{Name: "boto3", Version: "1.0"}, {Name: "botocore", Version: "1.0"}}}}}
+	m.ws.Lock = &lock.Lock{Schema: lock.Schema, Variants: map[string]*lock.VariantLock{"default": vl, "legacy": vl}}
+	m.switchView("python")
+	m.refresh()
+	dep := map[string]bool{}
+	for _, r := range m.tbl.rows {
+		dep[r.key] = r.dep
+	}
+	if dep["boto3"] || dep["proxmoxer"] || !dep["botocore"] {
+		t.Errorf("dep %v", dep)
+	}
+}
+
+func TestReviewLockWithoutMoves(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	m.pending = []app.Edit{{Op: "update", Entry: app.Entry{Name: "boto3"}}}
+	m.preview = &app.Preview{Change: app.Change{Lock: &app.LockResult{Changed: true}}}
+	press(m, "r")
+	if s := screen(m); !strings.Contains(s, "1 file will change") || !strings.Contains(s, "no versions move") {
+		t.Errorf("review:\n%s", s)
+	}
+}
+
+func TestNoWriteWhileBuilding(t *testing.T) {
+	m, dir := newModel(t, testYML)
+	before := disk(t, dir)
+	m.switchView("python")
+	m.refresh()
+	press(m, "x")
+	m.build = &buildState{running: true}
+	press(m, "r", "enter")
+	if disk(t, dir) != before || !strings.Contains(m.status, "a build is running") {
+		t.Errorf("status %q", m.status)
+	}
+}
+
+func TestLongNameFitsWhenThereIsRoom(t *testing.T) {
+	y := strings.Replace(testYML, `ansible.posix: "2.2.2"`+"\n      community", `ansible.posix: "2.2.2"`+"\n      community.library_inventory_filtering_v1: \"1.1.5\"\n      community", 1)
+	m, _ := newModel(t, y)
+	if s := screen(m); !strings.Contains(s, "community.library_inventory_filtering_v1 ") {
+		t.Errorf("name cut:\n%s", s)
+	}
+}
+
+func TestBuildTestsFailedSaysSo(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	m.o.Build = func(ctx context.Context, ws *app.Workspace, s app.Settings, o app.BuildOptions, done func(*app.BuildOutput)) error {
+		for _, v := range ws.File.VariantNames() {
+			done(&app.BuildOutput{Variant: v, Tag: "ee:" + v, Checks: []app.CheckResult{{Name: "collections", OK: v != "default", Detail: "missing"}}})
+		}
+		return nil
+	}
+	press(m, "b")
+	for msg := range m.build.events {
+		m.Update(msg)
+		if msg.kind == "finish" {
+			break
+		}
+	}
+	if !m.failed || !strings.Contains(m.status, "image tests failed for default") {
+		t.Errorf("status %q", m.status)
+	}
+	if s := screen(m); !strings.Contains(s, "log › build default") || len(strings.Split(m.View().Content, "\n")) != 24 {
+		t.Errorf("screen:\n%s", s)
 	}
 }

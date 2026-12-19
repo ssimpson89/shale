@@ -100,7 +100,7 @@ func (m *Model) startBuild() tea.Cmd {
 		defer cancel()
 		b.events <- buildMsg{kind: "finish", err: runBuild(ctx, dir, s, opts, stale, run, b.events)}
 	}()
-	return tea.Batch(m.listen(), tick())
+	return tea.Batch(m.listen(), m.startTick())
 }
 
 // runBuild updates shale.lock when needed and builds, sending events. It
@@ -260,7 +260,21 @@ func (m *Model) onBuild(msg buildMsg) tea.Cmd {
 		if m.busy == "" && len(m.pending) == 0 {
 			m.reload() // the build may have rewritten shale.lock
 		}
+		var failed []string
+		for i := len(b.steps) - 1; i >= 0; i-- {
+			st := b.steps[i]
+			if st.state == "failed" || st.state == "tests failed" {
+				if b.follow {
+					b.cursor = i // show the first failure's log
+				}
+				if st.state == "tests failed" {
+					failed = append([]string{strings.TrimPrefix(st.name, "build ")}, failed...)
+				}
+			}
+		}
 		switch {
+		case msg.err == nil && len(failed) > 0:
+			m.setError("built, but the image tests failed for " + strings.Join(failed, ", "))
 		case msg.err == nil:
 			m.setStatus("build finished")
 		case errors.Is(msg.err, context.Canceled):
