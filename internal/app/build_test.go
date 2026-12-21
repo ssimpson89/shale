@@ -167,7 +167,7 @@ func TestRefreshLockUnlessLocked(t *testing.T) {
 			next.Variants = map[string]*lock.VariantLock{"default": func() *lock.VariantLock { v := *old.Variants["default"]; v.InputsHash = fresh; return &v }()}
 			return &next, nil
 		}}
-	if _, err := buildAll(t.Context(), ws, s, BuildOptions{}); err == nil || !strings.Contains(err.Error(), "run shale check --fix") {
+	if _, err := buildAll(t.Context(), ws, s, BuildOptions{Platform: "linux/arm64"}); err == nil || !strings.Contains(err.Error(), "run shale check --fix") {
 		t.Fatalf("build with a stale lock: %v", err)
 	}
 	if _, err := RefreshLock(t.Context(), ws, s, true); err == nil || !strings.Contains(err.Error(), "--locked (set by CI=true too) does not update shale.lock") || calls != 0 {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -107,8 +108,7 @@ func (c *Client) getJSON(ctx context.Context, u string, v any) error {
 	return nil
 }
 
-// base returns the v3 collections root, for example
-// https://galaxy.ansible.com/api/v3/collections/.
+// base returns the v3 API root advertised by this server.
 func (c *Client) base(ctx context.Context) (string, error) {
 	root := strings.TrimRight(c.Server, "/") + "/"
 	var d struct {
@@ -121,7 +121,7 @@ func (c *Client) base(ctx context.Context) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("%s does not offer the v3 API", root)
 	}
-	return root + v3 + "collections/", nil
+	return root + v3, nil
 }
 
 // ListVersions returns every version of namespace.name, newest first as the
@@ -138,7 +138,7 @@ func (c *Client) ListVersions(ctx context.Context, namespace, name string) ([]Ve
 	if err != nil {
 		return nil, err
 	}
-	next := fmt.Sprintf("%s%s/%s/versions/?limit=100", base, url.PathEscape(namespace), url.PathEscape(name))
+	next := fmt.Sprintf("%scollections/%s/%s/versions/?limit=100", base, url.PathEscape(namespace), url.PathEscape(name))
 	var out []VersionSummary
 	for pages := 0; next != ""; pages++ {
 		if pages >= maxPages {
@@ -192,7 +192,7 @@ func (c *Client) GetVersion(ctx context.Context, namespace, name, version string
 			Dependencies map[string]string `json:"dependencies"`
 		} `json:"metadata"`
 	}
-	u := fmt.Sprintf("%s%s/%s/versions/%s/", base, url.PathEscape(namespace), url.PathEscape(name), url.PathEscape(version))
+	u := fmt.Sprintf("%scollections/%s/%s/versions/%s/", base, url.PathEscape(namespace), url.PathEscape(name), url.PathEscape(version))
 	if err := c.getJSON(ctx, u, &d); err != nil {
 		return nil, err
 	}
@@ -210,4 +210,42 @@ func (c *Client) Download(ctx context.Context, url, sha256sum, dest string) erro
 		return fmt.Errorf("downloading %s: %w", url, c.explain(err))
 	}
 	return nil
+}
+
+// Search returns one bounded page of collection names. The version shown
+// by Galaxy may be incompatible with the project, so adding still resolves
+// the normal way.
+func (c *Client) Search(ctx context.Context, query string) ([]string, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil, errors.New("enter a keyword")
+	}
+	base, err := c.base(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u := base + "plugin/ansible/search/collection-versions/?limit=50&is_highest=true&is_deprecated=false&keywords=" + url.QueryEscape(query)
+	var page struct {
+		Data []struct {
+			Collection struct{ Namespace, Name string } `json:"collection_version"`
+		} `json:"data"`
+	}
+	if err := c.getJSON(ctx, u, &page); err != nil {
+		return nil, err
+	}
+	var matches, other []string
+	for _, item := range page.Data {
+		name := item.Collection.Namespace + "." + item.Collection.Name
+		if CheckName(name) != nil {
+			continue
+		}
+		if strings.Contains(name, strings.ToLower(query)) {
+			matches = append(matches, name)
+		} else {
+			other = append(other, name)
+		}
+	}
+	slices.Sort(matches)
+	slices.Sort(other)
+	return slices.Compact(append(matches, other...)), nil
 }

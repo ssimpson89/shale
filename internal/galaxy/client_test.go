@@ -325,3 +325,23 @@ func TestRedirectRefusesHTTPSDowngrade(t *testing.T) {
 		t.Error("the plain http server was contacted")
 	}
 }
+
+func TestKeywordSearch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/" {
+			fmt.Fprint(w, `{"available_versions":{"v3":"v3/"}}`)
+			return
+		}
+		q := r.URL.Query()
+		if r.URL.Path != "/api/v3/plugin/ansible/search/collection-versions/" || q.Get("keywords") != "posix" || q.Get("limit") != "50" || q.Get("is_highest") != "true" || r.Header.Get("Authorization") != "Token test" {
+			t.Errorf("unexpected request: %v", r.URL)
+		}
+		fmt.Fprint(w, `{"data":[{"collection_version":{"namespace":"other","name":"roles"}},{"collection_version":{"namespace":"ansible","name":"posix"}},{"collection_version":{"namespace":"ansible","name":"posix"}},{"collection_version":{"namespace":"bad","name":"a/b"}}]}`)
+	}))
+	defer srv.Close()
+	c := &Client{Server: srv.URL + "/api/", Token: "test"}
+	names, err := c.Search(t.Context(), "posix")
+	if err != nil || strings.Join(names, ",") != "ansible.posix,other.roles" {
+		t.Fatalf("results: %v, %v", names, err)
+	}
+}

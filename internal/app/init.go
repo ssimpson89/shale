@@ -16,8 +16,8 @@ func Starter(platform string) string {
 schema: shale/v1
 image: ghcr.io/example/my-ee
 version: 0.1.0
-# AWX and Ascender execution nodes are usually linux/amd64, so list it
-# even when you build on an arm64 Mac; shale build prints the command for it.
+# Start with this machine. For both architectures use [linux/amd64, linux/arm64].
+# Build each listed platform before running shale push.
 platforms: [` + platform + `]
 base:
   image: rockylinux/rockylinux:10

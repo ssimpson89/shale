@@ -34,13 +34,14 @@ var (
 )
 
 const helpText = `Everywhere
+  tab/shift+tab  next or previous view
   :            switch view; type the start of a name, tab completes it
                collections, python, system, variants, problems, builds
   /            filter the rows; esc clears the filter
   ?            this list
   q            quit (asks again when changes are pending or a build runs)
   ctrl+c       quit at once
-  ctrl+r       read shale.yml and shale.lock again (drops pending changes)
+  ctrl+r       read shale.yml and shale.lock again (after writing or discarding edits)
 
 Tables
   up/down j/k  move           pgup/pgdown  page          g/G  first/last
@@ -49,6 +50,8 @@ Tables
 
 Changing (collections, python, system)
   a            add: name or name@range; tab picks a variant, space ticks it
+  s            search Galaxy from collections. Enter opens the add form.
+  e            edit a declared range. Tab selects the declaration to change.
   x            remove the selected entry; faint rows are dependencies, which
                go when what pulls them in goes
   u            update the selected entry to the newest version shale.yml allows
@@ -172,12 +175,19 @@ func (m *Model) buildTable() table {
 	case "problems":
 		t.cols, t.flex = []string{"CHECK", "WHERE", "PROBLEM"}, true
 		if m.err != nil {
+			file := "shale.yml"
+			if m.ws != nil {
+				file = "shale.lock"
+			}
 			for _, l := range strings.Split(strings.TrimSpace(m.err.Error()), "\n") {
-				add("error", "shale.yml", "", strings.TrimSpace(l))
+				add("error", file, "", strings.TrimSpace(l))
 			}
 		}
 		if m.ws != nil {
 			for _, st := range app.CheckSteps(m.ws) {
+				if st.Name == "shale.lock" && m.err != nil {
+					continue
+				}
 				if len(st.Findings) == 0 {
 					add("check", st.Name, "", "ok")
 				}
@@ -273,6 +283,10 @@ func (m *Model) bodyHeight() int { return max(1, m.h-8) }
 func (m *Model) View() tea.View {
 	var s string
 	switch {
+	case m.mode == searching:
+		s = m.viewSearch()
+	case m.mode == adding && len(m.add.ranges) > 0:
+		s = m.viewRange()
 	case m.mode == adding:
 		s = m.viewAdd()
 	case m.mode == review:
@@ -337,7 +351,7 @@ func (m *Model) header() []string {
 	right := keyColumns(keys, m.w-leftW-2)
 	out := make([]string, 4)
 	for i := range out {
-		out[i] = pad(left[i], leftW) + "  " + right[i]
+		out[i] = ansi.Truncate(pad(left[i], leftW)+"  "+right[i], m.w, "")
 	}
 	return out
 }
@@ -419,7 +433,7 @@ func (m *Model) tableTitle() string {
 	if m.filter != "" {
 		t += " /" + m.filter
 	}
-	if _, first, n, mid := m.layout(); n < mid {
+	if _, first, n, mid := m.layout(); n > 0 && n < mid {
 		t += fmt.Sprintf(" ‹ columns %d-%d of %d ›", first, first+n-1, mid)
 	}
 	return t
@@ -525,7 +539,13 @@ func (m *Model) tableLines() []string {
 		if m.filter != "" {
 			msg = " nothing matches /" + m.filter + " (esc clears it)"
 		}
-		out = append(out, dimStyle.Render(msg))
+		if m.filter == "" && kinds[m.view] != "" && m.ws != nil {
+			msg = " Press a to add a " + kinds[m.view]
+			if m.view != "collections" {
+				msg += " package"
+			}
+		}
+		out = append(out, dimStyle.Render(ansi.Truncate(msg, m.w, "…")))
 	}
 	for len(out) < body+1 {
 		out = append(out, "")
@@ -543,6 +563,15 @@ func (m *Model) footer() string {
 	}
 	line := " " + m.crumb()
 	act := m.activity()
+	if act == "" && m.status == "" && m.mode == browse && m.view != "builds" {
+		act = "tab views   b build   q quit"
+		if m.view == "python" || m.view == "collections" {
+			act = "e range   " + act
+		}
+		if m.view == "collections" {
+			act = "s search   " + act
+		}
+	}
 	if m.status != "" {
 		room := m.w - lipgloss.Width(line) - 3
 		if act != "" {
@@ -582,7 +611,12 @@ func (m *Model) crumb() string {
 		base = m.lastBrowse + " › build"
 	}
 	switch m.mode {
+	case searching:
+		return base + " › search"
 	case adding:
+		if len(m.add.ranges) > 0 {
+			return base + " › edit range"
+		}
 		return base + " › add"
 	case review:
 		return base + " › review"
@@ -629,6 +663,30 @@ func (m *Model) modal(title string, keys [][2]string, section, body string) stri
 	return strings.Join(lines, "\n")
 }
 
+func (m *Model) viewRange() string {
+	a := m.add
+	edit := a.ranges[a.col]
+	scope := "shared"
+	if edit.Variant != "" {
+		scope = "variant " + edit.Variant
+	}
+	keys := [][2]string{{"enter", "stage"}, {"esc", "cancel"}}
+	if len(a.ranges) > 1 {
+		scope += fmt.Sprintf(" (%d/%d)", a.col+1, len(a.ranges))
+		keys = append([][2]string{{"tab", "scope"}}, keys...)
+	}
+	body := []string{" " + edit.Entry.Name, " Editing " + scope, "", " Range  " + m.input.View(), ""}
+	switch {
+	case m.busy != "":
+		body = append(body, " "+m.activity())
+	case a.err != "":
+		body = append(body, errStyle.Render(" "+a.err))
+	default:
+		body = append(body, " Use a range such as >=1.0,<2 or clear it to accept any version.", " Enter stages only the displayed declaration.")
+	}
+	return m.modal("edit range", keys, "", strings.Join(body, "\n"))
+}
+
 func (m *Model) viewAdd() string {
 	a := m.add
 	var tail []string
@@ -644,7 +702,7 @@ func (m *Model) viewAdd() string {
 		if a.kind == "collection" {
 			hint = []string{" Type namespace.name or namespace.name@range. Without a range shale picks", " the newest release each variant's ansible-core takes."}
 		}
-		hint = append(hint, " With every variant ticked it goes in the shared section.")
+		hint = append(hint, " Select all variants to edit the shared section.")
 		for _, l := range hint {
 			tail = append(tail, dimStyle.Render(ansi.Truncate(l, m.w, "…")))
 		}
@@ -686,8 +744,10 @@ func (m *Model) viewBuild() string {
 		plat := app.NativePlatform()
 		names := "every variant"
 		if m.ws != nil {
-			vs, _, _ := opts.Plan(m.ws)
-			names = strings.Join(vs, ", ")
+			if err := opts.Check(m.ws); err != nil {
+				return m.modal("build", [][2]string{{"esc", "back"}}, "", err.Error())
+			}
+			names = strings.Join(m.ws.File.VariantNames(), ", ")
 		}
 		body := fmt.Sprintf("\n No build yet. Press b to build %s for %s\n and test the images, as shale build does. Nothing is pushed.", names, plat)
 		return m.modal("build", [][2]string{{"b", "build"}, {"esc", "back"}}, "", body)
@@ -753,7 +813,7 @@ func mark(state string) string {
 // colour is never the only signal.
 func stateWord(state string) string {
 	switch state {
-	case "failed", "tests failed", "stopped":
+	case "failed", "tests failed", "stopped", "not run":
 		return state
 	}
 	return ""

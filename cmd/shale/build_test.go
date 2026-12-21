@@ -110,7 +110,7 @@ func TestBuildFailingCheckExitsOne(t *testing.T) {
 func TestBuildLockedFailsWhenLockIsOld(t *testing.T) {
 	buildEnv(t)
 	dir := lockedProject(t)
-	if err := os.WriteFile(filepath.Join(dir, "shale.yml"), []byte("schema: shale/v1\nbase: {image: rockylinux/rockylinux:9}\nansible_core: \">=2.20\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "shale.yml"), []byte("schema: shale/v1\nplatforms: ["+app.NativePlatform()+"]\nbase: {image: rockylinux/rockylinux:9}\nansible_core: \">=2.20\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, _, errs := exec(t, "--dir", dir, "build", "--locked")
@@ -228,6 +228,9 @@ func TestBuildTagsAndLabels(t *testing.T) {
 	if got := strings.Join(built(out), " "); code != exitOK || got != "ghcr.io/example/my-ee:1.2.0-"+strings.TrimPrefix(other, "linux/") {
 		t.Fatalf("--platform: code %d, built %q, stderr %q", code, got, errs)
 	}
+	if strings.Contains(out, "skipped") {
+		t.Errorf("explicit --platform reported unrelated platforms: %q", out)
+	}
 	if !strings.Contains(errs, "building default for "+other+" (emulated on this ") {
 		t.Errorf("no emulation note: %q", errs)
 	}
@@ -285,14 +288,17 @@ func TestBuildTestFailureKeepsGoing(t *testing.T) {
 }
 
 // When platforms: does not list this machine's platform, plain shale build
-// builds nothing, says so, and exits 0; --platform must be listed.
+// fails before resolving or writing anything, including in CI.
 func TestBuildOnlyListedPlatforms(t *testing.T) {
 	buildEnv(t)
 	other := map[string]string{"linux/arm64": "linux/amd64", "linux/amd64": "linux/arm64"}[app.NativePlatform()]
 	dir := lockedProjectYML(t, "schema: shale/v1\nplatforms: ["+other+"]\nbase: {image: rockylinux/rockylinux:10}\nansible_core: \">=2.20\"\n")
-	code, out, _ := exec(t, "--dir", dir, "build")
-	if code != exitOK || len(built(out)) != 0 || !strings.Contains(out, "nothing was built") || !strings.Contains(out, "shale build --platform "+other) {
-		t.Fatalf("code %d, out %q", code, out)
+	for _, ci := range []string{"", "true"} {
+		t.Setenv("CI", ci)
+		code, out, errs := exec(t, "--dir", dir, "build")
+		if code != exitFailed || out != "" || !strings.Contains(errs, "nothing was built") || !strings.Contains(errs, "shale build --platform "+other) {
+			t.Fatalf("CI=%q: code %d, out %q, err %q", ci, code, out, errs)
+		}
 	}
 	if code, _, errs := exec(t, "--dir", dir, "build", "--platform", app.NativePlatform()); code != exitUsage || !strings.Contains(errs, "is not in platforms:") {
 		t.Errorf("code %d, stderr %q", code, errs)

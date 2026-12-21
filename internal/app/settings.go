@@ -18,6 +18,7 @@ import (
 // Settings carries what cmd/shale reads from the environment and flags, so
 // nothing under internal/ reads them.
 type Settings struct {
+	CI         bool // require a current lock for builds
 	CacheDir   string
 	UVOverride string
 	// Engine is auto, docker, podman or buildah; EngineSource says where it
@@ -55,6 +56,11 @@ func (s Settings) galaxy(g spec.GalaxyServer) resolve.GalaxySource {
 	if s.Galaxy != nil {
 		return s.Galaxy(g)
 	}
+	return s.GalaxyClient(g)
+}
+
+// GalaxyClient uses the configured server's credentials for interactive searches.
+func (s Settings) GalaxyClient(g spec.GalaxyServer) *galaxy.Client {
 	token := ""
 	if s.Getenv != nil {
 		token = s.Getenv(tokenVar(g.Name))

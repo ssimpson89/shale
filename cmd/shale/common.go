@@ -68,6 +68,7 @@ func appSettings(cmd *cobra.Command, engineFlag string) (app.Settings, error) {
 		return app.Settings{}, failed(err)
 	}
 	s := app.Settings{
+		CI:            os.Getenv("CI") == "true",
 		Mirrors:       mirrors,
 		CacheDir:      filepath.Join(cache, "shale"),
 		UVOverride:    os.Getenv("SHALE_UV"),

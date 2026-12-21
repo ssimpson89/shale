@@ -420,7 +420,7 @@ func TestBuildFailureMarksStep(t *testing.T) {
 	if st.state != "failed" || !strings.Contains(strings.Join(st.log, "\n"), "engine said no") {
 		t.Errorf("step %+v", st)
 	}
-	if m.build.steps[2].state != "pending" {
+	if m.build.steps[2].state != "not run" {
 		t.Errorf("later step %s", m.build.steps[2].state)
 	}
 	if !strings.Contains(screen(m), "✗ build default") || !strings.Contains(screen(m), "failed") {
@@ -633,10 +633,10 @@ func TestPendingStaysWritableAfterBuildWritesLock(t *testing.T) {
 	m.o.Build = func(context.Context, *app.Workspace, app.Settings, app.BuildOptions, func(*app.BuildOutput)) error {
 		return nil
 	}
+	press(m, "b")
 	m.switchView("python")
 	selectRow(t, m, "boto3")
 	press(m, "x")
-	press(m, "b")
 	cmd := drain(m)
 	if _, err := os.Stat(filepath.Join(dir, "shale.lock")); err != nil {
 		t.Fatalf("build did not write shale.lock: %v", err)
@@ -734,5 +734,151 @@ func TestBuildStepsScroll(t *testing.T) {
 	s := screen(m)
 	if !strings.Contains(s, "build extra25 ") || !strings.Contains(s, "log of extra25") || len(strings.Split(s, "\n")) != 24 {
 		t.Errorf("selected step or its log not shown:\n%s", s)
+	}
+}
+
+func TestBrowseShortcutsAndEmptyTable(t *testing.T) {
+	m, _ := newModel(t, app.Starter(app.NativePlatform()))
+	m.Update(tea.WindowSizeMsg{Width: 42, Height: 14})
+	if !strings.Contains(screen(m), "Press a to add a collection") {
+		t.Fatal(screen(m))
+	}
+	for _, l := range strings.Split(m.View().Content, "\n") {
+		if lipgloss.Width(l) > 42 {
+			t.Fatalf("line too wide: %q", l)
+		}
+	}
+	press(m, "tab")
+	if m.view != "python" {
+		t.Fatal(m.view)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if m.view != "collections" {
+		t.Fatal(m.view)
+	}
+}
+
+func TestPendingEditsRequireReview(t *testing.T) {
+	m, dir := newModel(t, testYML)
+	before := disk(t, dir)
+	press(m, "tab", "x")
+	m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	if len(m.pending) != 1 || !strings.Contains(m.status, "discard") {
+		t.Fatalf("reload: %s", screen(m))
+	}
+	press(m, "b")
+	if m.mode != review || m.build != nil || disk(t, dir) != before {
+		t.Fatalf("build: %s", screen(m))
+	}
+	press(m, "esc")
+	if len(m.pending) != 1 {
+		t.Fatal("lost pending edit")
+	}
+}
+
+func TestBuildInCILeavesMissingLockAlone(t *testing.T) {
+	m, dir := newModel(t, testYML)
+	m.s.CI = true
+	press(m, "b")
+	drain(m)
+	if !strings.Contains(m.status, "--locked") || m.build.steps[1].state != "not run" {
+		t.Fatalf("%s", screen(m))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shale.lock")); !os.IsNotExist(err) {
+		t.Fatal("created lock in CI")
+	}
+}
+
+func TestRangeEditsOnlySelectedDeclaration(t *testing.T) {
+	m, dir := newModel(t, testYML)
+	before := disk(t, dir)
+	m.s.Galaxy = func(spec.GalaxyServer) resolve.GalaxySource {
+		return fakeGalaxy{"community.general": {{Version: "11.4.9"}, {Version: "13.4.0"}}}
+	}
+	press(m, "down", "e")
+	if m.input.Value() != "13.4.0" {
+		t.Fatal(screen(m))
+	}
+	press(m, "tab")
+	if m.input.Value() != "11.4.9" || !strings.Contains(screen(m), "variant legacy") {
+		t.Fatal(screen(m))
+	}
+	m.input.SetValue(">=11,<12")
+	press(m, "enter")
+	if len(m.pending) != 1 || m.pending[0].Variant != "legacy" || disk(t, dir) != before {
+		t.Fatal(screen(m))
+	}
+	press(m, "r", "enter")
+	if got := disk(t, dir); !strings.Contains(got, ">=11,<12") || !strings.Contains(got, "13.4.0") {
+		t.Fatal(got)
+	}
+}
+
+func TestRangeEditsPendingPython(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	press(m, "tab", "down", "e")
+	if m.input.Value() != ">=2.3" {
+		t.Fatal(screen(m))
+	}
+	m.input.SetValue(">=2.4")
+	press(m, "enter", "e")
+	if m.input.Value() != ">=2.4" {
+		t.Fatal(screen(m))
+	}
+}
+
+func TestSearchChoosesNameWithoutAdding(t *testing.T) {
+	m, dir := newModel(t, testYML)
+	before := disk(t, dir)
+	press(m, "s")
+	typeText(m, "vyos")
+	if !strings.Contains(screen(m), "galaxy.ansible.com") {
+		t.Fatal(screen(m))
+	}
+	m.Update(searchMsg{state: m.search, names: []string{"other.roles", "community.vyos"}})
+	press(m, "down", "enter")
+	if m.mode != adding || m.input.Value() != "community.vyos" || len(m.pending) != 0 {
+		t.Fatal(screen(m))
+	}
+	press(m, "enter")
+	if len(m.pending) != 1 || disk(t, dir) != before {
+		t.Fatal(screen(m))
+	}
+}
+
+func TestCancelledSearchIgnoresLateResults(t *testing.T) {
+	m, _ := newModel(t, testYML)
+	press(m, "s")
+	old := m.search
+	typeText(m, "test")
+	_, cmd := m.Update(keyMsg("enter"))
+	if cmd == nil || old.cancel == nil {
+		t.Fatal("search did not start")
+	}
+	press(m, "esc", "s")
+	m.Update(searchMsg{state: old, names: []string{"unwanted.result"}})
+	if len(m.search.names) != 0 {
+		t.Fatal(screen(m))
+	}
+}
+
+func TestRangeClearPreservesCollectionSource(t *testing.T) {
+	m, dir := newModel(t, strings.Replace(testYML, `ansible.posix: "2.2.2"`, `ansible.posix: {version: "2.2.2", source: galaxy}`, 1))
+	press(m, "e")
+	m.input.SetValue("")
+	press(m, "enter")
+	if len(m.pending) != 1 {
+		t.Fatal(screen(m))
+	}
+	press(m, "r", "enter")
+	if m.failed {
+		t.Fatal(screen(m))
+	}
+	ws, err := app.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := ws.File.Variants["default"].Collections["ansible.posix"]; c.Version != "" || c.Source != "galaxy" {
+		t.Fatal(disk(t, dir))
 	}
 }
