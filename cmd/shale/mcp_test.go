@@ -1,9 +1,13 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -122,5 +126,44 @@ func TestMCPPreviewIsIndependentAndDoesNotWrite(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".shale")); !os.IsNotExist(err) {
 		t.Fatal("preview created .shale")
+	}
+}
+
+// One server session sees releases published between previews. Each preview
+// still shares lookups across variants during its own resolution.
+func TestMCPPreviewRefreshesMetadata(t *testing.T) {
+	var release, galaxyCalls, pythonCalls atomic.Int32
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := release.Load()
+		switch r.URL.Path {
+		case "/api/":
+			fmt.Fprint(w, `{"available_versions":{"v3":"v3/"}}`)
+		case "/api/v3/collections/ns/tools/versions/":
+			galaxyCalls.Add(1)
+			fmt.Fprintf(w, `{"data":[{"version":"1.0.%d","requires_ansible":">=2.20.%d"}]}`, v, v)
+		case "/simple/ansible-core/":
+			pythonCalls.Add(1)
+			w.Header().Set("Content-Type", "application/vnd.pypi.simple.v1+json")
+			fmt.Fprintf(w, `{"files":[{"filename":"ansible_core-2.20.%d-py3-none-any.whl","url":"file.whl","hashes":{"sha256":"abcd"}}]}`, v)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer index.Close()
+	dir := project(t, twoVariantYML()+fmt.Sprintf("galaxy:\n  servers: [{name: test, url: %s/api/}]\npython: {index: %s/simple}\n", index.URL, index.URL))
+	useFakes(t)
+	s, err := appSettings(newRootCmd(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Galaxy, s.PyPI = nil, nil // Keep the fake final resolver, use real metadata clients.
+	session := connectMCP(t, projectServer(dir, s, false, true))
+	for _, n := range []int32{1, 2} {
+		release.Store(n)
+		version := fmt.Sprintf("1.0.%d", n)
+		callMCP(t, session, "shale_preview", previewInput{Edits: []previewEdit{{Op: "add", Name: "ns.tools", Range: version}}}, false, version)
+	}
+	if galaxyCalls.Load() != 2 || pythonCalls.Load() != 2 {
+		t.Fatalf("Galaxy calls %d, Python calls %d", galaxyCalls.Load(), pythonCalls.Load())
 	}
 }

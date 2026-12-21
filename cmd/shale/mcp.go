@@ -108,7 +108,7 @@ func projectServer(dir string, settings app.Settings, allowBuild, allowPreview b
 				defer unlock()
 				var out strings.Builder
 				bad := false
-				err = app.Build(ctx, ws, settings, opts, func(b *app.BuildOutput) {
+				err = app.Build(ctx, ws, settings.FreshMetadata(), opts, func(b *app.BuildOutput) {
 					fmt.Fprintf(&out, "built %s (%s)\n", b.Tag, b.ImageID)
 					printResults(&out, b.Checks)
 					bad = bad || b.ChecksFailed()

@@ -76,7 +76,7 @@ func registerPreview(server *mcp.Server, dir string, s app.Settings) {
 		if err != nil {
 			return nil, out, err
 		}
-		p, err := app.Prepare(ctx, ws, s, edits)
+		p, err := app.Prepare(ctx, ws, s.FreshMetadata(), edits)
 		if err != nil {
 			return nil, out, err
 		}

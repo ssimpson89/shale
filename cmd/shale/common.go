@@ -88,7 +88,7 @@ func appSettings(cmd *cobra.Command, engineFlag string) (app.Settings, error) {
 	if settingsHook != nil {
 		settingsHook(&s)
 	}
-	return s, nil
+	return s.FreshMetadata(), nil
 }
 
 // printTable writes t as columns three spaces apart.

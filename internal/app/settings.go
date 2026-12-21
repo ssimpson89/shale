@@ -18,6 +18,7 @@ import (
 // Settings carries what cmd/shale reads from the environment and flags, so
 // nothing under internal/ reads them.
 type Settings struct {
+	metadata   *metadataClients
 	CI         bool // require a current lock for builds
 	CacheDir   string
 	UVOverride string
@@ -48,6 +49,18 @@ type Settings struct {
 	}
 }
 
+type metadataClients struct {
+	galaxy sync.Map // URL and token -> *galaxy.Client
+	python sync.Map // URL and token -> *pypi.Client
+}
+
+// FreshMetadata scopes release lists to one command or tool call. Copies of
+// these settings share lookups within that call, even across variants.
+func (s Settings) FreshMetadata() Settings {
+	s.metadata = new(metadataClients)
+	return s
+}
+
 // galaxy returns the client for one Galaxy server: Settings.Galaxy when a test
 // set it, else the real one with the token from the environment. A command
 // gets one client per server, so what shale add looked up is not asked again
@@ -65,11 +78,13 @@ func (s Settings) GalaxyClient(g spec.GalaxyServer) *galaxy.Client {
 	if s.Getenv != nil {
 		token = s.Getenv(tokenVar(g.Name))
 	}
-	c, _ := clients.LoadOrStore(g.URL+" "+token, &galaxy.Client{Server: g.URL, Token: token})
+	client := &galaxy.Client{Server: g.URL, Token: token}
+	if s.metadata == nil {
+		return client
+	}
+	c, _ := s.metadata.galaxy.LoadOrStore([2]string{g.URL, token}, client)
 	return c.(*galaxy.Client)
 }
-
-var clients sync.Map // "url token" -> *galaxy.Client
 
 // tokenVar is the environment variable a Galaxy server's token is read from,
 // ansible-galaxy's own convention: ANSIBLE_GALAXY_SERVER_<NAME>_TOKEN, with the
@@ -92,8 +107,6 @@ func tokenVar(server string) string {
 // in its environment, never on a command line or in a file.
 const PyPITokenVar = "SHALE_PYPI_TOKEN"
 
-var indexes sync.Map // "url token" -> *pypi.Client
-
 // index returns the client for a python.index URL, with the token from
 // SHALE_PYPI_TOKEN. A command gets one client per index, so a project page is
 // read once.
@@ -102,7 +115,11 @@ func (s Settings) index(u string) *pypi.Client {
 	if s.Getenv != nil {
 		token = s.Getenv(PyPITokenVar)
 	}
-	c, _ := indexes.LoadOrStore(u+" "+token, &pypi.Client{Index: u, Token: token})
+	client := &pypi.Client{Index: u, Token: token}
+	if s.metadata == nil {
+		return client
+	}
+	c, _ := s.metadata.python.LoadOrStore([2]string{u, token}, client)
 	return c.(*pypi.Client)
 }
 
