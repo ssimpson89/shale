@@ -78,14 +78,14 @@ A small `shale.yml`:
 schema: shale/v1
 image: ghcr.io/you/my-ee
 version: 0.1.0
-platforms: [linux/amd64, linux/arm64]
+platforms: [linux/amd64]  # use linux/arm64 on an arm64 runner
 
 base:
-  image: rockylinux/rockylinux:9-ubi
-ansible_core: ">=2.15,<2.16"
+  image: rockylinux/rockylinux:10
+ansible_core: ">=2.20,<2.21"
 
 collections:
-  community.general: ">=10,<11"
+  community.general: ">=13,<14"
   ansible.posix: ">=2,<3"
 python:
   packages:
@@ -110,8 +110,8 @@ system:
 - **Offline builds.** Python packages are downloaded and verified on the host, where your proxy, CA and credentials
   are; the build installs them with no network. Galaxy hubs, private Python indexes and registry mirrors are
   supported.
-- **Variants.** One file builds several images (say, a current and a legacy ansible-core) that share everything
-  but what they override. They are tagged `<image>:<version>` and `<image>:<version>-<variant>`.
+- **Variants.** One file builds several images (say, a current and a legacy ansible-core) with shared requirements.
+  Each variant can override or [exclude individual dependencies](docs/usage.md#variant-exclusions). They are tagged `<image>:<version>` and `<image>:<version>-<variant>`.
 - **Safe publishing.** `shale push` refuses to push without a version, refuses to move a version tag to a different
   image, and tags nothing unless every platform made it. CI with one runner per architecture is built in.
 - **Coming from ansible-builder?** `shale init --from ansible-builder` converts your `execution-environment.yml`
@@ -129,7 +129,8 @@ system:
 | `shale build [variant]` | Build and test the images |
 | `shale push [variant]` | Publish the built images |
 | `shale show [name]` | What each variant has, or why something is there |
-| `shale ui` | Browse, edit and build in a full-screen terminal UI; edits are written only after you review the diff |
+| `shale mcp` | Serve checks and package information over stdio. Opt into edit previews with `--allow-preview` or builds with `--allow-build`. [MCP setup](docs/usage.md#mcp) |
+| `shale ui` | Search Galaxy with `s`, edit ranges with `e`, review with `r` and build with `b` |
 
 Every command takes `--help`.
 
