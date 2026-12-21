@@ -1,7 +1,8 @@
 # shale.yml.reference: every key in the shale/v1 format, with its type and default.
 #
-# Start with 'shale init' for a working file. This reference illustrates all
-# options, including private servers and local files you would need to supply.
+# Start with 'shale init' for a minimal file or 'shale init --quickstart' for
+# common collections and system updates. This reference includes private
+# servers and local files you would need to supply.
 #
 # Minimal project for an amd64 execution node
 #   schema: shale/v1
@@ -71,7 +72,7 @@ platforms: [linux/amd64, linux/arm64]
 base:
   # Base image. Required. Must be rpm-based (dnf or microdnf).
   image: rockylinux/rockylinux:10
-  # Apply all available package updates at the start of the build. The layer
+  # Run dnf update -y (or microdnf) at the start of the build. The layer
   # re-runs when `shale update` (with no names) moves the refresh date in the lock.
   # Default: false.
   update: true
@@ -135,7 +136,7 @@ galaxy:
   strip: [tests]
 
 system:
-  # Packages in the final image, in addition to git-core and openssh-clients.
+  # Install RPMs with dnf or microdnf. Shale adds git-core and openssh-clients.
   # Collections may pull in more RPMs. Use 'shale show <name>' to see why.
   # Default: [].
   runtime: [rsync, sudo]

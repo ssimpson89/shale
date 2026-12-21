@@ -131,3 +131,43 @@ func TestInitFromAnsibleBuilderWithoutFiles(t *testing.T) {
 		t.Errorf("code %d err %q", code, errb)
 	}
 }
+
+func TestInitQuickstart(t *testing.T) {
+	dir := t.TempDir()
+	code, out, errb := exec(t, "--dir", dir, "init", "--quickstart")
+	if code != 0 || !strings.Contains(out, "shale build") || strings.Contains(out, "shale add") {
+		t.Fatalf("code %d out %q err %q", code, out, errb)
+	}
+	ws, err := app.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := ws.File.Shared
+	if len(ws.File.Platforms) != 1 || ws.File.Platforms[0] != app.NativePlatform() ||
+		d.Base == nil || d.Base.Image != "rockylinux/rockylinux:10" || d.Base.Update == nil || !*d.Base.Update ||
+		d.AnsibleCore != ">=2.21,<2.22" || len(d.Steps) != 0 {
+		t.Fatalf("unexpected quickstart base or build settings: %+v", ws.File)
+	}
+	if len(d.Collections) != 2 || d.Collections["ansible.posix"].Version == "" || d.Collections["community.general"].Version == "" ||
+		d.Python == nil || d.Python.Packages["jmespath"] == "" ||
+		d.System == nil || len(d.System.Runtime) != 1 || d.System.Runtime[0].Name != "rsync" {
+		t.Fatalf("missing quickstart dependencies: %+v", d)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shale.lock")); !os.IsNotExist(err) {
+		t.Errorf("init should only write shale.yml, got lock stat error %v", err)
+	}
+	if code, _, errb := exec(t, "--dir", dir, "init", "--quickstart"); code != exitFailed || !strings.Contains(errb, "already exists") {
+		t.Errorf("second init: code %d err %q", code, errb)
+	}
+}
+
+func TestInitQuickstartConflictsWithImport(t *testing.T) {
+	dir := t.TempDir()
+	code, _, errb := exec(t, "--dir", dir, "init", "--quickstart", "--from", "ansible-builder")
+	if code != exitUsage || !strings.Contains(errb, "quickstart") || !strings.Contains(errb, "from") {
+		t.Errorf("code %d err %q", code, errb)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shale.yml")); !os.IsNotExist(err) {
+		t.Errorf("conflicting flags should not write shale.yml: %v", err)
+	}
+}
