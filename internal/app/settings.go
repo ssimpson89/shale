@@ -18,10 +18,11 @@ import (
 // Settings carries what cmd/shale reads from the environment and flags, so
 // nothing under internal/ reads them.
 type Settings struct {
-	metadata   *metadataClients
-	CI         bool // require a current lock for builds
-	CacheDir   string
-	UVOverride string
+	PreviewOnly bool // forbid Python source builds when preparing MCP edits
+	metadata    *metadataClients
+	CI          bool // require a current lock for builds
+	CacheDir    string
+	UVOverride  string
 	// Engine is auto, docker, podman or buildah; EngineSource says where it
 	// came from: flag, env or auto.
 	Engine, EngineSource string

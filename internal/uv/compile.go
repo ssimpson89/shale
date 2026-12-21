@@ -16,6 +16,7 @@ import (
 
 // CompileRequest describes one `uv pip compile` run.
 type CompileRequest struct {
+	PreviewOnly                                     bool // forbid source builds and revalidate cached metadata
 	Binary, PythonVersion, PythonPlatform, CacheDir string
 	// Index is the simple-API URL; Token, when set, is sent to it (see
 	// pypi.Credentials).
@@ -54,6 +55,9 @@ func Compile(ctx context.Context, req CompileRequest) ([]lock.PythonPin, error) 
 		"--generate-hashes", "--no-header",
 		"--default-index", "shale=" + req.Index, "--cache-dir", req.CacheDir,
 		"--no-managed-python", "--no-python-downloads", "--no-progress"}
+	if req.PreviewOnly {
+		args = append(args, "--no-build", "--refresh")
+	}
 	for _, u := range req.Upgrade {
 		if u == "*" {
 			args = append(args, "--upgrade")
@@ -72,7 +76,11 @@ func Compile(ctx context.Context, req CompileRequest) ([]lock.PythonPin, error) 
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("uv pip compile failed: %w\n%s", err, strings.TrimSpace(stderr.String()))
+		failure := fmt.Errorf("uv pip compile failed: %w\n%s", err, strings.TrimSpace(stderr.String()))
+		if req.PreviewOnly {
+			return nil, fmt.Errorf("MCP preview disables Python source builds (--no-build). Packages that require a build backend need a compatible wheel: %w", failure)
+		}
+		return nil, failure
 	}
 	out, err := os.ReadFile(filepath.Join(dir, "requirements.txt"))
 	if err != nil {

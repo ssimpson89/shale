@@ -49,7 +49,7 @@ func newTarget(pyVer, glibc, plat string) (pyTarget, error) {
 
 // python locks one platform: the packages, and for those that only come as
 // an sdist, what building them needs.
-func (l *locker) python(ctx context.Context, r *spec.Merged, vl, ov *lock.VariantLock, plat string, reqs []lock.Requirement, upd []string) (*lock.PythonLock, error) {
+func (l *locker) python(ctx context.Context, r *spec.Merged, vl, ov *lock.VariantLock, plat string, reqs []lock.Requirement, opts Options) (*lock.PythonLock, error) {
 	t, err := newTarget(TargetPython(r.Def, vl.BaseFacts), vl.BaseFacts.Glibc, plat)
 	if err != nil {
 		return nil, err
@@ -61,7 +61,7 @@ func (l *locker) python(ctx context.Context, r *spec.Merged, vl, ov *lock.Varian
 	// Files picked for another target do not carry over; versions do.
 	same := prev.Platform == t.uvPlat && prev.PythonVersion == t.version
 	l.note(r.Name, "python %s", plat)
-	pins, err := l.compile(ctx, r, t, reqs, slices.Concat(prev.Wheels, prev.Sdists), same, upd)
+	pins, err := l.compile(ctx, r, t, reqs, slices.Concat(prev.Wheels, prev.Sdists), same, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (l *locker) python(ctx context.Context, r *spec.Merged, vl, ov *lock.Varian
 	if err != nil {
 		return nil, err
 	}
-	if pl.Build, err = l.compile(ctx, r, t, breqs, prev.Build, same, upd); err != nil {
+	if pl.Build, err = l.compile(ctx, r, t, breqs, prev.Build, same, opts); err != nil {
 		return nil, fmt.Errorf("build requirements of the sdists: %w", err)
 	}
 	for _, p := range pl.Build {
@@ -95,11 +95,26 @@ func (l *locker) python(ctx context.Context, r *spec.Merged, vl, ov *lock.Varian
 // collection or sdist) asked for it, and picks each pin's file. A pin in
 // previous with the same version and hashes keeps its file when reuse is set,
 // without asking the index.
-func (l *locker) compile(ctx context.Context, r *spec.Merged, t pyTarget, reqs []lock.Requirement, previous []lock.PythonPin, reuse bool, upd []string) ([]lock.PythonPin, error) {
+func (l *locker) compile(ctx context.Context, r *spec.Merged, t pyTarget, reqs []lock.Requirement, previous []lock.PythonPin, reuse bool, opts Options) ([]lock.PythonPin, error) {
+	// uv --no-build can still execute editable requirements. In a preview,
+	// enforce the same named-package restriction on every input, including
+	// project entries, build requirements and previous pins.
+	if opts.PreviewOnly {
+		for _, q := range reqs {
+			if !plainRequirement(q.Line) || strings.ContainsAny(q.Source, "\r\n") {
+				return nil, fmt.Errorf("MCP preview only accepts named Python requirements, got %q", q.Line)
+			}
+		}
+		for _, pin := range previous {
+			if !plainRequirement(pin.Name + "==" + pin.Version) {
+				return nil, fmt.Errorf("MCP preview requires named Python pins in shale.lock")
+			}
+		}
+	}
 	index := l.d.PyPI(r.Def.Python.Index)
 	pins, err := uv.Compile(ctx, uv.CompileRequest{
 		Binary: l.d.UV, PythonVersion: t.version, PythonPlatform: t.uvPlat, Index: index.Index, Token: index.Token,
-		CacheDir: filepath.Join(l.d.CacheDir, "uv"), Requirements: reqs, Previous: previous, Upgrade: upd,
+		CacheDir: filepath.Join(l.d.CacheDir, "uv"), Requirements: reqs, Previous: previous, Upgrade: opts.Update, PreviewOnly: opts.PreviewOnly,
 	})
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "interpreter") {

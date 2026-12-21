@@ -511,3 +511,36 @@ func TestLockRefusesBuildToolsWithoutWheels(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPreviewRestrictsEveryCompile(t *testing.T) {
+	e := newEnv(t)
+	// The fake first pass emits an sdist to exercise the separate compile
+	// for build requirements as well.
+	script := strings.Replace(fakeUV(), "#!/bin/sh\n", `#!/bin/sh
+case " $* " in *" --no-build "*) ;; *) echo "missing --no-build" >&2;exit 1;; esac
+case " $* " in *" --refresh "*) ;; *) echo "missing --refresh" >&2;exit 1;; esac
+`, 1)
+	if err := os.WriteFile(e.deps.UV, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Lock(t.Context(), e.f, nil, e.deps, Options{PreviewOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Variants["default"].Python["linux/amd64"].Build) == 0 {
+		t.Fatal("expected build requirements")
+	}
+}
+
+func TestPreviewRejectsEditableInputs(t *testing.T) {
+	for _, req := range []lock.Requirement{
+		{Line: "-e .", Source: "shale.yml"},
+		{Line: "example\n-e .", Source: "shale.yml"},
+		{Line: "example", Source: "sdist example\n-e ."},
+	} {
+		_, err := new(locker).compile(t.Context(), nil, pyTarget{}, []lock.Requirement{req}, nil, false, Options{PreviewOnly: true})
+		if err == nil || !strings.Contains(err.Error(), "named Python requirements") {
+			t.Fatalf("accepted %+v: %v", req, err)
+		}
+	}
+}

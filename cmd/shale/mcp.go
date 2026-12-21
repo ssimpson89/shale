@@ -17,7 +17,7 @@ func newMCPCmd(g *globalFlags) *cobra.Command {
 		Use:   "mcp",
 		Short: "Serve project checks and package information over MCP on stdio",
 		Long: "Expose shale_check and shale_show for the project in --dir.\n" +
-			"--allow-preview enables edit previews using the network and local cache.\n" +
+			"--allow-preview enables edit previews with source builds disabled.\n" +
 			"Use --allow-build only for trusted projects. It enables shale_build,\n" +
 			"which runs the project's build steps and tests with a current shale.lock.",
 		Args: cobra.NoArgs,
@@ -37,7 +37,7 @@ func newMCPCmd(g *globalFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&allowPreview, "allow-preview", false, "enable edit previews with network access and local caching")
+	cmd.Flags().BoolVar(&allowPreview, "allow-preview", false, "preview edits using fresh metadata and Python wheels only")
 	cmd.Flags().BoolVar(&allowBuild, "allow-build", false, "enable locked builds and tests for this trusted project")
 	return cmd
 }

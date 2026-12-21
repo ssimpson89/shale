@@ -134,6 +134,10 @@ clients that use an `mcpServers` configuration, add an entry like this.
 - Append `--allow-preview` to expose `shale_preview`. The tool uses the network
   and local cache to resolve edits together. It returns a YAML diff,
   `lockChanged` and a lock summary. It leaves both project files untouched.
+  Each preview refreshes package metadata and runs uv with `--no-build`.
+  Only named Python requirements are accepted. A package without a compatible
+  wheel may resolve to another allowed release or cause the preview to fail.
+  Enabling `--allow-build` does not relax these restrictions.
 - For trusted projects only, append `--allow-build` to the server arguments
   to enable `shale_build`. This runs project commands, downloads dependencies,
   builds local images and runs tests. It takes optional `variant` and

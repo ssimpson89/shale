@@ -55,9 +55,10 @@ func (e previewEdit) edit() (app.Edit, error) {
 }
 
 func registerPreview(server *mcp.Server, dir string, s app.Settings) {
+	s.PreviewOnly = true // Local copy, independent of --allow-build.
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "shale_preview",
-		Description: "Resolve proposed changes and return the shale.yml diff and lock summary. Uses the network and local cache. Leaves project files unchanged.",
+		Description: "Resolve proposed changes and return the shale.yml diff and lock summary. Uses the network and local cache. Python resolution requires wheels and cannot run source builds. Leaves project files unchanged.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in previewInput) (*mcp.CallToolResult, previewOutput, error) {
 		var out previewOutput

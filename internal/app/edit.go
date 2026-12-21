@@ -149,7 +149,7 @@ type Edit struct {
 // writes nothing: call Write on the result.
 func Prepare(ctx context.Context, ws *Workspace, s Settings, edits []Edit) (*Preview, error) {
 	e := newEditor(ws)
-	var o resolve.Options
+	o := resolve.Options{PreviewOnly: s.PreviewOnly}
 	for _, ed := range edits {
 		switch ed.Op {
 		case "add", "range", "remove":

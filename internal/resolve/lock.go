@@ -36,6 +36,7 @@ type Deps struct {
 // digests and sets the refresh date. RefreshBase re-resolves only the base
 // image digests.
 type Options struct {
+	PreviewOnly   bool // resolve without executing package build backends
 	Update        []string
 	RefreshSystem bool
 	RefreshBase   bool
@@ -275,7 +276,7 @@ func (l *locker) variant(ctx context.Context, r *spec.Merged, hash string, ov *l
 		return nil, err
 	}
 	for _, plat := range r.Platforms {
-		pl, err := l.python(ctx, r, vl, ov, plat, reqs, o.Update)
+		pl, err := l.python(ctx, r, vl, ov, plat, reqs, o)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", plat, err)
 		}

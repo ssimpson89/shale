@@ -117,7 +117,7 @@ func TestMCPPreviewIsIndependentAndDoesNotWrite(t *testing.T) {
 		{Op: "update", Name: "*"},
 	}}
 	callMCP(t, session, "shale_preview", input, false, "exclude:")
-	if len(f.opts) != 1 || !f.opts[0].RefreshSystem {
+	if len(f.opts) != 1 || !f.opts[0].RefreshSystem || !f.opts[0].PreviewOnly {
 		t.Fatalf("resolve: %v", f.opts)
 	}
 	after := mustOpen(t, dir)
