@@ -68,7 +68,8 @@ func initStarter(cmd *cobra.Command, g *globalFlags, quickstart, force bool) err
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "Wrote %s.\n", path)
 	if quickstart {
-		fmt.Fprintln(out, "Run shale build to build and test locally. Set image in shale.yml before publishing.")
+		fmt.Fprintln(out, "Run shale build to build and test locally.")
+		fmt.Fprintln(out, "To publish, set image and version in shale.yml, then run shale build and shale push.")
 		return nil
 	}
 	fmt.Fprintln(out, "Next: set image to your registry path, add collections with shale add <namespace.name>,")

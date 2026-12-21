@@ -2,7 +2,8 @@
 
     shale init --quickstart             # write shale.yml with common collections
     shale build                         # build and test the image for this machine
-    # Set image in shale.yml to your registry path before publishing.
+    # To publish, set image and version in shale.yml, then rebuild with that tag.
+    shale build
     shale push                          # publish every configured platform
 
 shale builds Ansible execution environment images from one file, shale.yml. You
@@ -118,6 +119,9 @@ press `b` again to build. Ctrl+R reloads only when no edits are pending.
 In CI the UI requires a current lock just like the CLI.
 
 ## MCP
+
+For a single session or a saved connection, see the
+[Claude Code and Codex instructions](../README.md#use-shale-with-mcp).
 
 Run `shale mcp --dir /absolute/path/to/project` as a stdio server. For
 clients that use an `mcpServers` configuration, add an entry like this.

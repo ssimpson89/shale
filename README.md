@@ -22,7 +22,7 @@ List your collections, Python packages and system tools in `shale.yml`, or use
 locally. When you're ready to share it, `shale push` publishes the image to
 your registry.
 
-[Install Shale](#install) · [Build your first image](#quick-start) · [Browse the YAML reference](docs/shale.yml.reference)
+[Install Shale](#install) · [Build your first image](#quick-start) · [Use MCP](#use-shale-with-mcp) · [Browse the YAML reference](docs/shale.yml.reference)
 
 ## Install
 
@@ -91,8 +91,8 @@ shale build
 
 The first command writes `shale.yml` for your machine. The second resolves
 dependencies, writes `shale.lock` and builds a Rocky Linux 10 image with
-ansible-core 2.21. Shale then starts the container and runs a test job with
-Ansible Runner. You don't need a registry account to try it.
+ansible-core 2.21. Shale then checks that Ansible Runner starts and runs an
+Ansible ping against localhost inside the container. You don't need a registry account to try it.
 
 The starter includes `ansible.posix` with `rsync` for synchronizing files and
 `community.general` with `jmespath` for querying JSON. Prefer to choose your
@@ -112,7 +112,7 @@ shale build
 ```
 
 Here's the quickstart configuration for an amd64 machine with an example
-registry path. Change `image` to a repository you can push to before publishing.
+registry path. Use your own `image` name when you build for a registry.
 
 ```yaml
 schema: shale/v1
@@ -144,16 +144,75 @@ Commit `shale.yml` and `shale.lock` together. The lock records exact collection
 and Python package versions and image digests so your team and CI can reuse
 them. RPM versions depend on the repositories available at build time.
 
-Run `shale check` to validate both files offline. To publish a tested image,
-sign in to your registry, set `image` and `version` in `shale.yml`, then run
-`shale build` and `shale push`.
+Run `shale check` to validate both files offline. To publish, sign in to your
+registry and set `image` and `version` in `shale.yml`. Build again after changing
+either value so the local image has the tag that `shale push` expects.
+
+```sh
+shale build
+shale push
+```
+
+## Use Shale with MCP
+
+You can ask Claude Code or Codex to check your project and explain its
+dependencies through the Model Context Protocol (MCP). Start in the directory
+containing `shale.yml` with `shale` on your `PATH`. Your client starts and stops
+the server for you.
+
+### Just for this session
+
+Pick one command. Neither saves a server to your account or project settings.
+
+**Claude Code**
+
+```sh
+claude --mcp-config '{"mcpServers":{"shale":{"command":"shale","args":["mcp"]}}}'
+```
+
+**Codex CLI**
+
+```sh
+codex -c 'mcp_servers.shale={command="shale",args=["mcp"]}'
+```
+
+Type `/mcp` to check the connection. Try asking “Use Shale to check my lockfile
+and list the collections in this project.”
+
+By default, `shale_check` and `shale_show` only read your project. To preview
+changes, use `["mcp","--allow-preview"]` for the arguments above. Previews use
+the network and leave your files unchanged. Builds require a separate
+`--allow-build` flag and can run project commands. Enable it only for projects
+you trust. See [MCP tools and examples](docs/usage.md#mcp).
+
+### Save the connection for later
+
+For a private Claude Code connection limited to the current project, run
+this once from the directory containing `shale.yml`.
+
+```sh
+claude mcp add --scope local --transport stdio shale -- shale mcp --dir "$PWD"
+```
+
+To load Shale across projects instead, choose the command for your client.
+Start the client in the directory containing the `shale.yml` you want to use.
+
+```sh
+# Claude Code
+claude mcp add --scope user --transport stdio shale -- shale mcp
+
+# Codex CLI
+codex mcp add shale -- shale mcp
+```
+
+Remove a saved connection with `claude mcp remove --scope local shale`
+(use `--scope user` for the user-wide connection) or `codex mcp remove shale`.
 
 ## More ways to use Shale
 
 - **Support multiple Ansible versions.** Share dependencies across [variants](docs/usage.md#variant-exclusions) and override them for older projects. The [Ascender example](examples/ascender/shale.yml) builds two images from one file.
 - **Test your tools.** Shale checks Ansible, Runner, SSH, Git and your collections. Add `test.commands` for checks specific to your playbooks.
 - **Use private repositories.** Configure [proxies and mirrors](docs/usage.md#behind-a-proxy-or-a-mirror), Galaxy servers and Python indexes. Shale verifies Python packages on the host and installs them offline inside the build.
-- **Connect an AI assistant.** The [MCP server](docs/usage.md#mcp) lets a client inspect a project and check its lock. You can enable previews and builds separately.
 
 ## Commands
 
