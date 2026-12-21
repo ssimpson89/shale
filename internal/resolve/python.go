@@ -108,6 +108,15 @@ var allowedRequirement = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za
 
 var archiveSuffixes = []string{".whl", ".zip", ".tar.gz", ".tgz", ".tar", ".egg"}
 
+func plainRequirement(line string) bool {
+	if strings.ContainsAny(line, "\r\n") || !allowedRequirement.MatchString(strings.TrimSpace(line)) {
+		return false
+	}
+	head, _, _ := strings.Cut(line, ";")
+	name := strings.ToLower(strings.TrimSpace(head))
+	return !slices.ContainsFunc(archiveSuffixes, func(suffix string) bool { return strings.HasSuffix(name, suffix) })
+}
+
 // checkRequirements allows a collection-declared line only when it is a plain
 // named requirement (name, extras, version specifier, marker). Everything
 // else (pip options, URLs, paths, archive file names, line breaks) is
@@ -120,16 +129,7 @@ func checkRequirements(reqs []lock.Requirement) error {
 			continue
 		}
 		col, _, _ = strings.Cut(col, " ")
-		line := strings.TrimSpace(r.Line)
-		head, _, _ := strings.Cut(line, ";")
-		name := strings.ToLower(strings.TrimSpace(head))
-		bad := strings.ContainsAny(r.Line, "\r\n") || !allowedRequirement.MatchString(line)
-		for _, suf := range archiveSuffixes {
-			if strings.HasSuffix(name, suf) {
-				bad = true
-			}
-		}
-		if bad {
+		if !plainRequirement(r.Line) {
 			return fmt.Errorf("collection %s declares the Python requirement %q, which is not allowed: only a package name with an optional version range and marker is accepted (no options, URLs, paths or archive files)", col, r.Line)
 		}
 	}

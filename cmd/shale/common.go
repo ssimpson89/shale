@@ -68,6 +68,7 @@ func appSettings(cmd *cobra.Command, engineFlag string) (app.Settings, error) {
 		return app.Settings{}, failed(err)
 	}
 	s := app.Settings{
+		CI:            os.Getenv("CI") == "true",
 		Mirrors:       mirrors,
 		CacheDir:      filepath.Join(cache, "shale"),
 		UVOverride:    os.Getenv("SHALE_UV"),
@@ -87,7 +88,7 @@ func appSettings(cmd *cobra.Command, engineFlag string) (app.Settings, error) {
 	if settingsHook != nil {
 		settingsHook(&s)
 	}
-	return s, nil
+	return s.FreshMetadata(), nil
 }
 
 // printTable writes t as columns three spaces apart.

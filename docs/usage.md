@@ -31,6 +31,7 @@ Run them in the project directory, or pass `--dir`.
     shale push [variant...]         publish the built images to image:
     shale show [name]               what each variant has, or what asked for one thing
     shale ui                        browse, edit and build in a full-screen terminal UI
+    shale mcp                       serve project tools over stdio
     shale version
 
 shale.lock records the exact versions shale picked. Commit it next to shale.yml.
@@ -48,8 +49,9 @@ one warning per kind, on screen and at the end of the file.
 
 `shale add name[@range]... [--variant v]` and `shale remove name... [--variant v]`
 edit shale.yml in place, keeping comments and layout, resolve shale.lock for the
-result, and write both files only when that works. Without `--variant` an
-entry goes in the shared section, which every variant has. `add` takes
+result, and write both files only when that works. Without `--variant`, add writes
+to the shared section and remove deletes every declaration and exclusion of
+that entry. See [variant exclusions](#variant-exclusions) for scoped removal. `add` takes
 `namespace.name` as a collection; Python and system packages need
 `--python` or `--system`. rpm names are checked at build time, not by
 `add`. `remove` works out what a name is from shale.yml.
@@ -63,7 +65,8 @@ keep out, such as `community.general 11.4.10 available; shale.yml pins
 `shale build` with no argument builds every variant for this machine's
 platform, when `platforms:` lists it, and then prints the command for each
 platform it skipped, such as `shale build --platform linux/amd64`: build those
-in CI on that architecture. Name variants to build only those. `--platform`
+in CI on that architecture. A runner with no matching platform exits 1
+before resolving dependencies. Name variants to build only those. `--platform`
 builds that platform instead; one that is not this machine's is emulated,
 which is slower, and shale says so before that build. shale prints the engine it
 picked, refreshes a stale shale.lock first (with `--locked`, or when
@@ -79,7 +82,8 @@ worked. The Containerfile stays in `.shale/build/<variant>/<arch>/`; `.shale/`
 has a `.gitignore` of `*`.
 
 `shale ui` opens a full-screen terminal UI, one table at a time. `:` switches
-view (collections, python, system, variants, problems, builds), `/` filters,
+view (collections, python, system, variants, problems, builds). Tab and
+Shift+Tab cycle through those views. `/` filters,
 `?` lists every key and `q` quits. The package tables have a column per
 variant, and the note column shows pending changes and newer releases that
 shale.yml keeps out. Faint rows are dependencies that shale.yml does not name.
@@ -92,6 +96,71 @@ shale.lock, and `enter` there writes both, `esc` goes back and `d` discards.
 build` does; the builds view shows each step with its state and time and the
 selected step's log, `l` opens the full log, `s` stops the build and `esc`
 goes back while it runs. The UI does not push. It needs a terminal.
+
+On the collections table, press `s` to search Galaxy. Tab selects a configured
+server. Enter sends your keyword only to the displayed server. Use ↑/↓ to
+choose a result from the first page (up to 50 hits) and Enter to fill in the
+add form. The project’s normal server order and compatibility checks apply
+when adding. For servers without keyword search, use `a` with an exact name.
+
+Press `e` on a collection or Python package to edit its declared version
+range. Tab cycles between shared and variant declarations. Clear the range
+to accept any version. Enter stages just the displayed declaration for review.
+Use `u` instead to update the lock within the existing range.
+
+With pending edits, `b` opens review. Write or discard the edits, then
+press `b` again to build. Ctrl+R reloads only when no edits are pending.
+In CI the UI requires a current lock just like the CLI.
+
+## MCP
+
+Run `shale mcp --dir /absolute/path/to/project` as a stdio server. For
+clients that use an `mcpServers` configuration, add an entry like this.
+
+```json
+{
+  "mcpServers": {
+    "shale": {
+      "command": "shale",
+      "args": ["mcp", "--dir", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
+- `shale_check` validates the project, referenced files and lock offline.
+- `shale_show` lists variants and packages. Pass `variant` to narrow the
+  result. When `lockCurrent` is false, versions are configured ranges.
+- Append `--allow-preview` to expose `shale_preview`. The tool uses the network
+  and local cache to resolve edits together. It returns a YAML diff,
+  `lockChanged` and a lock summary. It leaves both project files untouched.
+  Each preview refreshes package metadata and runs uv with `--no-build`.
+  Only named Python requirements are accepted. A package without a compatible
+  wheel may resolve to another allowed release or cause the preview to fail.
+  Enabling `--allow-build` does not relax these restrictions.
+- For trusted projects only, append `--allow-build` to the server arguments
+  to enable `shale_build`. This runs project commands, downloads dependencies,
+  builds local images and runs tests. It takes optional `variant` and
+  `platform` arguments. A missing or stale lock fails the build.
+
+Preview and build permissions are independent. For example, start
+`shale mcp --allow-preview` and call `shale_preview` with these arguments
+to omit a shared package from legacy and add a Python requirement.
+
+```json
+{
+  "edits": [
+    {"op": "remove", "name": "rsync", "kind": "system", "variant": "legacy"},
+    {"op": "add", "name": "requests", "kind": "python", "range": ">=2.32"}
+  ]
+}
+```
+
+Use `add` with a range to change an existing requirement. The other
+operation, `update`, takes just a name or `*` for everything.
+
+Each call rereads the configured directory. No tool edits project files
+or publishes images. Use `shale check --fix` locally to refresh the lock.
 
 ## Image names
 
@@ -257,6 +326,48 @@ Top-level keys: `schema` (`shale/v1`), `image`, `version`, `platforms`,
 own keys merged over it: variants add to or override the top level; lists
 append, maps merge, values replace. docs/shale.yml.reference describes every
 key with its default; examples/ascender/shale.yml is a real project.
+
+Keep shared dependencies at the top level and put extras under each
+variant. Files and image copies match by destination, steps by ID, and
+Galaxy servers and runtime packages by name. Keys must be unique within a
+list. A variant may replace a shared item. Changing a collection range
+with `shale add` keeps the configured Galaxy source.
+
+### Variant exclusions
+
+A variant can omit shared collections, Python packages and system packages.
+This example keeps the newer collection out of the legacy environment.
+
+```yaml
+schema: shale/v1
+base: {image: rockylinux/rockylinux:10}
+ansible_core: ">=2.20,<2.21"
+collections:
+  community.proxmox: "2.0.0"
+variants:
+  default: {}
+  legacy:
+    base: {image: rockylinux/rockylinux:9}
+    ansible_core: ">=2.16.14,<2.17"
+    exclude:
+      collections: [community.proxmox]
+```
+
+For an inherited entry, `shale remove community.proxmox --variant legacy`
+creates the exclusion. `shale add community.proxmox --variant legacy`
+restores inheritance if compatible. Removing a local override first reveals
+the shared value. Use `exclude.python` for Python packages and
+`exclude.system` for RPMs in both runtime and compile lists.
+
+Exclusions apply to direct shared requirements. Built-ins remain, and a
+dependency may still pull in the same name. The separate `python.exclude`
+and `system.exclude` settings filter requirements declared by collections.
+
+### Interpreter and version defaults
+
+Use the base image's Python by default. To install another interpreter,
+`python: {interpreter: {package: python3.11}}` selects the matching path,
+headers and resolver version. An explicit path still wins.
 
 Every image gets `git-core` and `openssh-clients`, which Ansible needs to
 reach hosts and fetch from git, on top of `system.runtime`.

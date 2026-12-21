@@ -231,3 +231,19 @@ func TestLiveCompile(t *testing.T) {
 		t.Fatalf("ansible-core 2.20.x not in %d pins", len(pins))
 	}
 }
+
+func TestPreviewDoesNotRetryWithBuilds(t *testing.T) {
+	binary := writeScript(t, `case " $* " in
+  *" --no-build "*) echo 'sdistonly has no wheels' >&2; exit 1 ;;
+  *) : > requirements.txt ;;
+esac`)
+	req := CompileRequest{Binary: binary, PreviewOnly: true}
+	_, err := Compile(t.Context(), req)
+	if err == nil || !strings.Contains(err.Error(), "MCP preview disables Python source builds") || !strings.Contains(err.Error(), "sdistonly has no wheels") {
+		t.Fatalf("preview failure: %v", err)
+	}
+	req.PreviewOnly = false
+	if _, err := Compile(t.Context(), req); err != nil {
+		t.Fatalf("normal compilation: %v", err)
+	}
+}

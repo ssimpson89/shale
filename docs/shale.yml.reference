@@ -1,5 +1,13 @@
 # shale.yml.reference: every key in the shale/v1 format, with its type and default.
 #
+# Start with 'shale init' for a working file. This reference illustrates all
+# options, including private servers and local files you would need to supply.
+#
+# Minimal project for an amd64 execution node
+#   schema: shale/v1
+#   base: {image: rockylinux/rockylinux:10}
+#   ansible_core: ">=2.20,<2.21"
+#
 # How a file is read
 #   Project keys describe the whole file and cannot be set per variant:
 #     schema, image, version, platforms, variants.
@@ -14,7 +22,13 @@
 #   Lists           the variant's items are added after the shared ones.
 #                   Lists of objects match on a key, so a variant can replace
 #                   an entry: files and copy_from on `dest`, steps on `id`,
-#                   galaxy.servers on `name`.
+#                   galaxy.servers and system.runtime on `name`. Within one
+#                   list, each key must be unique. A matching variant entry
+#                   replaces the whole item, including any optional fields.
+#   Use variants.<name>.exclude to omit individual shared requirements before
+#   adding the variant's entries. See legacy below. Each item must exist at
+#   the top level and cannot also be declared in the same variant.
+#   An empty package version means any version, never removal.
 #   YAML anchors and merge keys (&, *, <<) are rejected, so the tool can edit
 #   the file without breaking it.
 #
@@ -46,22 +60,10 @@ image: ghcr.io/example/my-ee
 # different image. Bump this instead.
 version: 0.1.0
 
-# Platforms to lock and build. `shale build` builds the one matching this
-# machine and prints the command for the others. `shale push` needs every one of
-# them built and pushes them as one manifest list per variant.
-# With one CI runner per architecture, each runner runs
-# `shale build && shale push --platform linux/<arch>` (by digest, no tag; it writes
-# .shale/push/<variant>-linux-<arch>.digest), and one job with all those files
-# runs `shale push --merge <dir>`, which needs no engine, checks every platform
-# is there from this shale.lock, then writes the manifest lists and tags.
-# GitHub Actions: a matrix over ubuntu-24.04 and ubuntu-24.04-arm, upload
-# .shale/push/ with actions/upload-artifact (include-hidden-files: true), then
-# actions/download-artifact with pattern and merge-multiple: true in the merge
-# job. GitLab CI: parallel: matrix with tags: [saas-linux-small-arm64] for
-# arm64 and artifacts: paths: [.shale/push/], then `shale push --merge .shale/push` in
-# a later stage. The README has the whole workflow.
-# AWX and Ascender execution nodes are usually linux/amd64.
-# Default: [linux/amd64].
+# List each target once. The default is [linux/amd64]. 'shale init' writes
+# this machine's platform explicitly. 'shale build' requires a matching target
+# unless you select one with --platform. 'shale push' needs all targets.
+# For one native CI runner per architecture see docs/usage.md.
 platforms: [linux/amd64, linux/arm64]
 
 # ------------------------------------------------------------- definition keys
@@ -89,24 +91,8 @@ python:
   # anywhere. shale downloads the locked files on the host and the build
   # installs them with no network. Default: https://pypi.org/simple.
   index: https://pypi.org/simple
-  interpreter:
-    # rpm that provides the interpreter.
-    # Default: none (use the python3 already in the base image).
-    package: python3.11
-    # Path to the interpreter. Default: /usr/bin/python3.
-    path: /usr/bin/python3.11
-    # rpm with the C headers, installed for compiling wheels only.
-    # Default: <package>-devel, or python3-devel.
-    devel_package: python3.11-devel
-    # Point the python, python3 and pip3 commands at this interpreter.
-    # Default: false.
-    set_default: true
-  # Python version the lock is resolved for, as major.minor. It must agree
-  # with interpreter.package and interpreter.path, so it can be left out.
-  # Default: taken from interpreter.package or interpreter.path
-  # (python3.11 -> 3.11), otherwise from the base image's release
-  # (EL9 -> 3.9, EL10 -> 3.12).
-  version: "3.11"
+  # With the base image's Python, omit interpreter and version. See legacy
+  # below for an example that installs a different interpreter.
   # Packages to install: name -> version range (PEP 440, so "1.2" means
   # exactly 1.2). Leave the value empty to accept any version. Default: {}.
   packages:
@@ -149,30 +135,18 @@ galaxy:
   strip: [tests]
 
 system:
-  # rpm repositories to add. Default: {}.
-  repos:
-    epel:
-      # Or a release package that installs the repository.
-      package: epel-release
-      # false: only packages that name this repo may come from it.
-      # Default: true.
-      enabled: false
-  # Packages in the final image, on top of git-core and openssh-clients,
-  # which every image gets. Packages that collections declare are added at
-  # lock time; `shale show <package>` shows where each one came from. rpm names
-  # are checked at build time. Default: [].
-  runtime:
-    - rsync
-    - name: python3.11-rpm   # long form, to take a package from a named repo
-      repo: epel
+  # Packages in the final image, in addition to git-core and openssh-clients.
+  # Collections may pull in more RPMs. Use 'shale show <name>' to see why.
+  # Default: [].
+  runtime: [rsync, sudo]
   # Packages needed only to compile Python wheels.
   # Not in the final image. Default: [].
   compile: [gcc, openssl-devel]
   # Packages declared by collections that must not be installed. Default: [].
   exclude: [python3-devel]
-  # System-wide crypto policy, as given to update-crypto-policies --set.
-  # Default: left unchanged.
-  crypto_policy: DEFAULT:SHA1
+  # Optional system-wide policy for update-crypto-policies --set.
+  # Omit to keep the base image policy.
+  # crypto_policy: DEFAULT
 
 # Receptor, for AWX-family controllers. Copies the receptor binary from its
 # image, creates /etc/receptor, and pins the receptorctl Python package to the
@@ -237,8 +211,7 @@ steps:
 # every locked package and collection is present). Default: none.
 test:
   commands:
-    - terraform version
-    - sudo -n true
+    - ansible-galaxy collection list
 
 # -------------------------------------------------------------------- variants
 
@@ -252,10 +225,13 @@ variants:
       packages:
         mitogen: "==0.3.55"
     system:
+      runtime: [git-lfs, podman-remote]
       repos:
         hashicorp:
           # A .repo file kept in this repository.
           file: includes/hashicorp.repo
+    test:
+      commands: [terraform version]
     # Files copied out of other images. Digests are pinned in the lock.
     # Default: [].
     copy_from:
@@ -276,6 +252,41 @@ variants:
         run: git lfs install --system
 
   legacy:
+    # Optional, variant only. Each list defaults to []. System names apply
+    # to runtime and compile lists. Other dependencies can still require
+    # these packages. Built-in packages are always present.
+    exclude:
+      collections: [mycorp.internal]
+      python: [proxmoxer]
+      system: [rsync]
     base:
       image: rockylinux/rockylinux:9-minimal
     ansible_core: ">=2.16.14,<2.17"
+    collections:
+      community.general: ">=11,<12"
+    python:
+      interpreter:
+        # Optional RPM to install. The default uses the base image's Python.
+        package: python3.11
+        # A python3.X package implies /usr/bin/python3.X. Other packages
+        # default to /usr/bin/python3. Set path to override either default.
+        path: /usr/bin/python3.11
+        # Headers for wheel compilation. Defaults to <package>-devel or
+        # python3-devel when package is absent.
+        devel_package: python3.11-devel
+        # Point python, python3 and pip3 at this interpreter. Default false.
+        set_default: true
+      # Optional Python 3 major.minor target for dependency resolution.
+      # Inferred from the package or path, then the base image. An explicit
+      # value must agree with any version in the package or path.
+      version: "3.11"
+    system:
+      repos:
+        epel:
+          # Use a release package or a .repo file. Default enabled is true.
+          package: epel-release
+          enabled: false
+      runtime:
+        # A package can opt into a disabled repository by name.
+        - name: python3.11-rpm
+          repo: epel

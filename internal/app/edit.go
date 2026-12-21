@@ -121,6 +121,10 @@ type Preview struct {
 	lock     *lock.Lock
 }
 
+// File returns the proposed definition, including all pending edits.
+// Callers must treat it as read-only.
+func (p *Preview) File() *spec.File { return p.file }
+
 // Write writes shale.yml and shale.lock as previewed, unless either changed on
 // disk since the workspace was read.
 func (p *Preview) Write() error {
@@ -131,11 +135,11 @@ func (p *Preview) Write() error {
 	return nil
 }
 
-// Edit is one pending change for Prepare: add or remove an entry (under
+// Edit is one pending change for Prepare: add, edit a range or remove an entry (under
 // Variant, or the shared top level when it is ""), or update names in
 // shale.lock (Entry.Name; "*" for everything).
 type Edit struct {
-	Op      string // add, remove or update
+	Op      string // add, range, remove or update
 	Entry   Entry
 	Variant string
 }
@@ -145,17 +149,20 @@ type Edit struct {
 // writes nothing: call Write on the result.
 func Prepare(ctx context.Context, ws *Workspace, s Settings, edits []Edit) (*Preview, error) {
 	e := newEditor(ws)
-	var o resolve.Options
+	o := resolve.Options{PreviewOnly: s.PreviewOnly}
 	for _, ed := range edits {
 		switch ed.Op {
-		case "add", "remove":
+		case "add", "range", "remove":
 			variant, err := scope(ws, ed.Variant)
 			if err != nil {
 				return nil, err
 			}
-			if ed.Op == "add" {
+			switch ed.Op {
+			case "add":
 				err = e.add(ctx, s, ed.Entry, variant)
-			} else {
+			case "range":
+				err = e.changeRange(ed.Entry, variant)
+			case "remove":
 				err = e.remove(ed.Entry, variant)
 			}
 			if err != nil {
@@ -253,6 +260,27 @@ func InferKind(name string, python, system bool) (string, error) {
 	return "", fmt.Errorf("%q is not a collection name (namespace.name); say what it is with --python or --system", name)
 }
 
+// changeRange edits a specific declaration, preserving its source and allowing
+// a blank range to lift a pin. Prepare validates and resolves the result.
+func (e *editor) changeRange(en Entry, variant string) error {
+	if en.Kind != "collection" && en.Kind != "python" {
+		return fmt.Errorf("cannot edit a %s version range", en.Kind)
+	}
+	paths, err := entryPaths(en.Kind, en.Name)
+	if err != nil {
+		return err
+	}
+	path := join(prefix(variant), paths[0]...)
+	node := e.at(path)
+	if node == nil {
+		return fmt.Errorf("%s is not declared here", en.Name)
+	}
+	if node.Kind == yaml.MappingNode {
+		path = join(path, "version")
+	}
+	return e.setScalar(path, en.Range, false)
+}
+
 // Add adds collections, Python packages or system (rpm) packages to shale.yml:
 // under the named variant, else at the shared top level.
 func Add(ctx context.Context, ws *Workspace, s Settings, entries []Entry, variant string) (*Change, error) {
@@ -275,6 +303,12 @@ func (e *editor) add(ctx context.Context, s Settings, en Entry, variant string) 
 		return fmt.Errorf("invalid %s name %q", kind, name)
 	}
 	at := prefix(variant)
+	if variant != "" {
+		restored, err := e.clearExclusion(variant, en)
+		if err != nil || (restored && rng == "") {
+			return err
+		}
+	}
 	switch kind {
 	case "collection":
 		if err := galaxy.CheckName(name); err != nil {
@@ -284,17 +318,48 @@ func (e *editor) add(ctx context.Context, s Settings, en Entry, variant string) 
 		if e.at(path) != nil && rng == "" {
 			return fmt.Errorf("%s is already in shale.yml (%s); give a version (%s@<range>) to change it", name, strings.Join(path, "."), name)
 		}
-		variants := e.ws.File.VariantNames()
-		if variant != "" {
-			variants = []string{variant}
+		variants := []string{variant}
+		if variant == "" {
+			variants = e.ws.File.VariantNames()
+			if hasVariants(e.ws) {
+				// A shared range only has to work where it is inherited.
+				variants = slices.DeleteFunc(variants, func(v string) bool {
+					return e.hasItem(exclusionPath(v, kind), name) || e.at(join(variantPath(v), "collections", name)) != nil
+				})
+				if len(variants) == 0 {
+					return fmt.Errorf("no variant inherits %s. Use --variant to change a specific entry", name)
+				}
+			}
 		}
-		r, err := e.collectionRange(ctx, s, name, rng, variants)
+		// Keep an explicit source when changing a version, including when
+		// the variant inherits the collection from the shared definition.
+		node := e.at(path)
+		if node == nil && variant != "" {
+			node = e.at([]string{"collections", name})
+		}
+		source := ""
+		if node != nil && node.Kind == yaml.MappingNode {
+			if src := spec.Lookup(node, []string{"source"}); src != nil {
+				source = src.Value
+			}
+			if source != "" && e.at(path) == nil {
+				if err := e.setScalar(join(path, "source"), source, false); err != nil {
+					return err
+				}
+			}
+			path = join(path, "version")
+		}
+		r, err := e.collectionRange(ctx, s, name, rng, source, variants)
 		if err != nil {
 			return err
 		}
 		return e.setScalar(path, r, false)
 	case "python":
-		path := join(at, "python", "packages", name)
+		parent := join(at, "python", "packages")
+		if keys := e.keysAt(parent, name, true); len(keys) > 0 {
+			name = keys[0]
+		}
+		path := join(parent, name)
 		if e.at(path) != nil && rng == "" {
 			return fmt.Errorf("%s is already in shale.yml (%s); give a version (%s@<range>) to change it", name, strings.Join(path, "."), name)
 		}
@@ -331,7 +396,7 @@ func (e *editor) core(ctx context.Context, s Settings, r *spec.Merged) (pep440.V
 // the range to write: rng when given, else a same-major range from the newest
 // compatible version (for several variants, from the lowest of their newest to
 // the highest major).
-func (e *editor) collectionRange(ctx context.Context, s Settings, name, rng string, variants []string) (string, error) {
+func (e *editor) collectionRange(ctx context.Context, s Settings, name, rng, source string, variants []string) (string, error) {
 	var cons *semver.Constraints
 	if rng != "" {
 		if err := spec.CheckCollectionRange(rng); err != nil {
@@ -352,10 +417,13 @@ func (e *editor) collectionRange(ctx context.Context, s Settings, name, rng stri
 		if err != nil {
 			return "", err
 		}
-		_, vs, err := resolve.FindVersions(ctx, resolve.Servers(r.Def, s.galaxy), name)
+		_, vs, err := resolve.FindVersions(ctx, resolve.Servers(r.Def, s.galaxy), name, source)
 		if errors.Is(err, galaxy.ErrNotFound) || (err == nil && len(vs) == 0) {
 			var hosts []string
 			for _, g := range r.Def.Galaxy.Servers {
+				if source != "" && g.Name != source {
+					continue
+				}
 				if u, err := url.Parse(g.URL); err == nil {
 					hosts = append(hosts, u.Host)
 				}
@@ -467,8 +535,35 @@ func (e *editor) keysAt(path []string, name string, python bool) []string {
 	return out
 }
 
-// Remove deletes entries wherever shale.yml defines them, or with a variant only
-// under that variant.
+func exclusionPath(variant, kind string) []string {
+	if kind == "collection" {
+		kind = "collections"
+	}
+	return join(variantPath(variant), "exclude", kind)
+}
+
+func (e *editor) excludedName(path []string, en Entry) string {
+	list := e.at(path)
+	if list != nil {
+		for _, item := range list.Content {
+			if item.Value == en.Name || en.Kind == "python" && pypi.NormalizeName(item.Value) == pypi.NormalizeName(en.Name) {
+				return item.Value
+			}
+		}
+	}
+	return ""
+}
+
+func (e *editor) clearExclusion(variant string, en Entry) (bool, error) {
+	path := exclusionPath(variant, en.Kind)
+	name := e.excludedName(path, en)
+	if name == "" {
+		return false, nil
+	}
+	return true, e.edit(func(root *yaml.Node) error { spec.RemoveItem(root, path, name); return nil })
+}
+
+// Remove deletes explicit entries or excludes a shared entry in one variant.
 func Remove(ctx context.Context, ws *Workspace, s Settings, entries []Entry, variant string) (*Change, error) {
 	variant, err := scope(ws, variant)
 	if err != nil {
@@ -522,9 +617,20 @@ func (e *editor) remove(en Entry, variant string) error {
 	}
 	switch {
 	case found:
+		if variant == "" {
+			for _, v := range ws.File.VariantOrder {
+				if _, err := e.clearExclusion(v, en); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	case shared:
-		return fmt.Errorf("%s is in the shared section, so every variant has it; to drop it from %s, move it into the variants that need it", en.Name, variant)
+		path := exclusionPath(variant, en.Kind)
+		if e.excludedName(path, en) != "" {
+			return fmt.Errorf("%s is already excluded from %s", en.Name, variant)
+		}
+		return e.appendList(path, en.Name)
 	case variant != "":
 		return fmt.Errorf("%s is not defined for variant %s", en.Name, variant)
 	}

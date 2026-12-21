@@ -138,13 +138,14 @@ type Finding struct {
 // names are written into shell commands and COPY lines unquoted, so nothing
 // outside these is accepted.
 var (
-	nameRE         = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	envKeyRE       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	labelKeyRE     = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
-	modePattern    = regexp.MustCompile(`^[0-7]{3,4}$`)
-	pathRE         = regexp.MustCompile(`^[A-Za-z0-9/._+-]+$`)
-	wordRE         = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
-	validPlatforms = []string{"linux/amd64", "linux/arm64"}
+	nameRE          = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	envKeyRE        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	labelKeyRE      = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	modePattern     = regexp.MustCompile(`^[0-7]{3,4}$`)
+	pathRE          = regexp.MustCompile(`^[A-Za-z0-9/._+-]+$`)
+	wordRE          = regexp.MustCompile(`^[A-Za-z0-9:_-]+$`)
+	pythonVersionRE = regexp.MustCompile(`^3\.(0|[1-9][0-9]*)$`)
+	validPlatforms  = []string{"linux/amd64", "linux/arm64"}
 	// imageRE is a lower-case image name with no tag or digest; a registry
 	// port is allowed only before a path.
 	imageRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*(:[0-9]+/[a-z0-9][a-z0-9._-]*)?(/[a-z0-9][a-z0-9._-]*)*$`)
@@ -193,6 +194,9 @@ func Validate(f *File) []Finding {
 		v.errf("version", "%q is not a valid image tag: letters, digits and _ . - (not first), at most 128", f.Version)
 	}
 	for i, p := range f.Platforms {
+		if slices.Contains(f.Platforms[:i], p) {
+			v.errf(fmt.Sprintf("platforms[%d]", i), "duplicate platform %q", p)
+		}
 		if !slices.Contains(validPlatforms, p) {
 			v.errf(fmt.Sprintf("platforms[%d]", i), "unsupported platform %q (use linux/amd64 or linux/arm64)", p)
 		}
@@ -211,6 +215,7 @@ func Validate(f *File) []Finding {
 			v.errf("variants."+name, "a variant name is part of the image tag: lower-case letters, digits and _ . - (not first)")
 		}
 		v.definition(prefix, vr.Definition)
+		v.exclusions(prefix+"exclude.", f.Shared, vr)
 		r, err := f.Merged(name)
 		if err != nil {
 			v.errf("variants."+name, "%v", err)
@@ -274,6 +279,18 @@ func (v *validator) keyed(key string, m map[string]string, keyRE *regexp.Regexp)
 	}
 }
 
+// unique checks the keys used to merge lists. A variant may replace a
+// shared entry, but two entries in one list are ambiguous.
+func (v *validator) unique(seen map[string]bool, path, value string) {
+	switch {
+	case strings.TrimSpace(value) == "":
+		v.errf(path, "required")
+	case seen[value]:
+		v.errf(path, "duplicate entry %q", value)
+	}
+	seen[value] = true
+}
+
 // definition checks one definition as written; prefix is "" or "variants.x.".
 func (v *validator) definition(prefix string, d Definition) {
 	for key, r := range map[string]string{"ansible_core": d.AnsibleCore, "ansible_runner": d.AnsibleRunner} {
@@ -282,6 +299,9 @@ func (v *validator) definition(prefix string, d Definition) {
 		}
 	}
 	if ip := d.Python; ip != nil {
+		if ip.Version != "" && !pythonVersionRE.MatchString(ip.Version) {
+			v.errf(prefix+"python.version", "use a Python 3 major.minor version such as 3.11, or omit it to infer the version")
+		}
 		for name, r := range ip.Packages {
 			if err := checkPythonRange(r); err != nil {
 				v.errf(prefix+"python.packages."+name, "%v", err)
@@ -328,7 +348,17 @@ func (v *validator) definition(prefix string, d Definition) {
 		}
 	}
 	if g := d.Galaxy; g != nil {
+		names := map[string]bool{}
 		for i, srv := range g.Servers {
+			path := fmt.Sprintf("%sgalaxy.servers[%d]", prefix, i)
+			v.unique(names, path+".name", srv.Name)
+			u, err := url.Parse(srv.URL)
+			switch {
+			case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "":
+				v.errf(path+".url", "use an HTTP or HTTPS URL such as https://galaxy.ansible.com/api/")
+			case u.User != nil || u.RawQuery != "" || u.Fragment != "":
+				v.errf(path+".url", "use a server URL without credentials, query or fragment. Set the Galaxy token in the environment")
+			}
 			for j, h := range srv.DownloadHosts {
 				if !hostRE.MatchString(h) {
 					v.errf(fmt.Sprintf("%sgalaxy.servers[%d].download_hosts[%d]", prefix, i, j), "write a host name such as cdn.example.com, without scheme or path, got %q", h)
@@ -353,13 +383,17 @@ func (v *validator) definition(prefix string, d Definition) {
 			}
 			v.pkg(key+".package", r.Package)
 		}
+		names := map[string]bool{}
 		for i, p := range sy.Runtime {
-			v.pkg(fmt.Sprintf("%ssystem.runtime[%d]", prefix, i), p.Name)
+			path := fmt.Sprintf("%ssystem.runtime[%d]", prefix, i)
+			v.unique(names, path, p.Name)
+			v.pkg(path, p.Name)
 		}
 		for i, p := range sy.Compile {
 			v.pkg(fmt.Sprintf("%ssystem.compile[%d]", prefix, i), p)
 		}
 	}
+	files := map[string]bool{}
 	for i, fe := range d.Files {
 		p := fmt.Sprintf("%sfiles[%d]", prefix, i)
 		set := 0
@@ -372,9 +406,7 @@ func (v *validator) definition(prefix string, d Definition) {
 			v.errf(p, "exactly one of src, content and link is required")
 		}
 		v.path(p+".dest", fe.Dest, true)
-		if fe.Dest == "" {
-			v.errf(p+".dest", "required")
-		}
+		v.unique(files, p+".dest", fe.Dest)
 		v.path(p+".link", fe.Link, false)
 		if fe.Src != "" && UnsafeProjectPath(fe.Src) {
 			v.errf(p+".src", "src must be a relative path inside the project (no leading / and no ..), got %q", fe.Src)
@@ -383,6 +415,7 @@ func (v *validator) definition(prefix string, d Definition) {
 			v.errf(p+".mode", "mode must be octal such as \"0644\", got %q", fe.Mode)
 		}
 	}
+	copies := map[string]bool{}
 	for i, c := range d.CopyFrom {
 		p := fmt.Sprintf("%scopy_from[%d]", prefix, i)
 		if c.Image == "" || c.Src == "" {
@@ -390,20 +423,12 @@ func (v *validator) definition(prefix string, d Definition) {
 		}
 		v.path(p+".src", c.Src, false)
 		v.path(p+".dest", c.Dest, true)
-		if c.Dest == "" {
-			v.errf(p+".dest", "required")
-		}
+		v.unique(copies, p+".dest", c.Dest)
 	}
 	seen := map[string]bool{}
 	for i, s := range d.Steps {
 		p := fmt.Sprintf("%ssteps[%d]", prefix, i)
-		switch {
-		case s.ID == "":
-			v.errf(p+".id", "required")
-		case seen[s.ID]:
-			v.errf(p+".id", "duplicate step id %q", s.ID)
-		}
-		seen[s.ID] = true
+		v.unique(seen, p+".id", s.ID)
 		if s.At != "" && !slices.Contains(validAt, s.At) {
 			v.errf(p+".at", "at must be one of %s, got %q", strings.Join(validAt, ", "), s.At)
 		}

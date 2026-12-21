@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 
 	"github.com/spf13/cobra"
@@ -65,7 +64,8 @@ func newBuildCmd(g *globalFlags) *cobra.Command {
 With no variant named, shale builds every variant. It builds them for this
 machine's platform only, when platforms: lists it, and then prints the
 command for each platform it skipped (build those in CI on that
-architecture). --platform builds that platform instead, emulated when it is
+architecture). If this machine's platform is absent, the build fails.
+--platform builds that platform instead, emulated when it is
 not this machine's, which is slower. shale prints which engine it picked.
 
 The first failed build stops shale build. With several variants it ends with
@@ -93,6 +93,9 @@ build or a test failed.`,
 			}
 			opts := app.BuildOptions{Variants: args, Platform: platform, Version: version, Test: !noTest}
 			if err := opts.Check(ws); err != nil {
+				if errors.Is(err, app.ErrNoNativePlatform) {
+					return failed(err)
+				}
 				return &exitError{code: exitUsage, err: err}
 			}
 			unlock, err := exclusive(ws)
@@ -105,7 +108,7 @@ build or a test failed.`,
 				return err
 			}
 			out := cmd.OutOrStdout()
-			res, err := app.RefreshLock(cmd.Context(), ws, s, locked || os.Getenv("CI") == "true")
+			res, err := app.RefreshLock(cmd.Context(), ws, s, locked || s.CI)
 			if err != nil {
 				return failed(err)
 			}
@@ -114,9 +117,6 @@ build or a test failed.`,
 				reportLock(cmd, ws, res, true)
 			}
 			variants, plat, skipped := opts.Plan(ws)
-			if plat == "" {
-				fmt.Fprintf(out, "This machine is %s, which platforms: does not list, so nothing was built.\n", app.NativePlatform())
-			}
 			var built, testsFailed []string
 			err = app.Build(cmd.Context(), ws, s, opts, func(b *app.BuildOutput) {
 				fmt.Fprintf(out, "built %s (%s)\n", b.Tag, b.ImageID)

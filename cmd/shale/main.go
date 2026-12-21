@@ -56,7 +56,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	root.SetErr(stderr)
 	if err := root.ExecuteContext(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
-			fmt.Fprintln(stderr, "error: interrupted; nothing written")
+			fmt.Fprintln(stderr, "error: interrupted")
 			return exitFailed
 		}
 		if msg := err.Error(); msg != "" {

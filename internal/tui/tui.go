@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/ssimpson89/shale/internal/app"
 	"github.com/ssimpson89/shale/internal/galaxy"
+	"github.com/ssimpson89/shale/internal/lock"
 )
 
 // Options is what Run and New need.
@@ -38,6 +39,9 @@ func Run(ctx context.Context, o Options) error {
 	m := New(o)
 	p := tea.NewProgram(m, tea.WithContext(ctx))
 	final, err := p.Run()
+	if m.search != nil && m.search.cancel != nil {
+		m.search.cancel()
+	}
 	if fm, ok := final.(*Model); ok && fm.build != nil && fm.build.running {
 		// Stop the build and wait for it, so no engine process outlives shale.
 		fmt.Fprintln(os.Stderr, "stopping the build…")
@@ -63,12 +67,13 @@ var kinds = map[string]string{"collections": "collection", "python": "python", "
 type mode int
 
 const (
-	browse  mode = iota
-	command      // typing a view name after :
-	filter       // typing a filter after /
-	adding       // the add screen
-	review       // the review screen
-	pager        // details, help, full log
+	browse    mode = iota
+	command        // typing a view name after :
+	filter         // typing a filter after /
+	searching      // Galaxy keyword search
+	adding         // the add screen
+	review         // the review screen
+	pager          // details, help, full log
 )
 
 // Model is the UI state. It is a pointer so Update can change it in place.
@@ -101,6 +106,7 @@ type Model struct {
 	ticking   bool   // a tick loop is running
 	jump      string // select this row at the next refresh
 
+	search  *searchState
 	add     addState
 	held    map[string][]string // name -> lines from app.Held
 	looking bool                // app.Held is running
@@ -119,6 +125,7 @@ func New(o Options) *Model {
 	in := textinput.New()
 	in.Prompt = ""
 	m := &Model{o: o, s: s, w: 80, h: 24, view: "collections", input: in, pg: viewport.New()}
+	m.pg.SoftWrap = true
 	m.reload()
 	if m.ws == nil {
 		m.view = "problems"
@@ -138,8 +145,9 @@ func (m *Model) reload() {
 		return
 	}
 	m.ws = ws
-	if _, err := app.Open(m.o.Dir); err != nil {
-		m.err = err // shown on problems; edits and builds are refused
+	if err := lock.Verify(ws.File, ws.Lock); err != nil {
+		m.err = err
+		ws.Lock = nil // show only the ranges from shale.yml
 	}
 }
 
@@ -167,7 +175,7 @@ func firstLine(s string) string {
 // Init starts the lookup of newer releases. It outlives reloads and writes:
 // the notes it brings are keyed by name, and a little stale is fine.
 func (m *Model) Init() tea.Cmd {
-	if m.o.NoHeld || m.ws == nil || m.looking {
+	if m.o.NoHeld || m.ws == nil || m.err != nil || m.looking {
 		return nil
 	}
 	held := m.o.Held
@@ -177,7 +185,7 @@ func (m *Model) Init() tea.Cmd {
 	dir, s := m.o.Dir, m.s
 	m.looking = true
 	return func() tea.Msg {
-		ws, err := app.Read(dir) // its own copy: a write may change the UI's
+		ws, err := app.Open(dir) // its own copy: a write may change the UI's
 		if err != nil {
 			return heldMsg{nil, err}
 		}
@@ -243,6 +251,18 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 		m.sizePager()
+	case searchMsg:
+		if m.search != nil && msg.state == m.search {
+			m.search.cancel = nil
+			m.search.names = msg.names
+			if msg.err != nil {
+				m.search.note = firstLine(msg.err.Error())
+			} else if len(msg.names) == 0 {
+				m.search.note = "No matches. Try another keyword."
+			} else {
+				m.search.note = ""
+			}
+		}
 	case heldMsg:
 		m.looking = false
 		if msg.err != nil {
@@ -315,6 +335,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch m.mode {
 	case command, filter:
 		return m.keyInput(k)
+	case searching:
+		return m.keySearch(k)
 	case adding:
 		return m.keyAdd(k)
 	case review:
@@ -344,6 +366,12 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch key {
 	case "q":
 		return m.quit()
+	case "tab", "shift+tab":
+		step := 1
+		if key == "shift+tab" {
+			step = -1
+		}
+		m.switchView(views[(slices.Index(views, m.view)+step+len(views))%len(views)])
 	case ":":
 		m.startInput(command, "")
 	case "/":
@@ -369,6 +397,10 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "right", "l":
 		m.colOff++
 	case "ctrl+r":
+		if len(m.pending) > 0 {
+			m.setError("press r to write or discard edits before reloading")
+			return nil
+		}
 		if m.busy != "" {
 			m.setError("wait: " + m.busy)
 			return nil
@@ -380,6 +412,10 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.details()
 	case "a":
 		return m.startAdd("")
+	case "e":
+		return m.startRange()
+	case "s":
+		m.startSearch()
 	case "x":
 		return m.remove()
 	case "u":
@@ -453,7 +489,7 @@ func (m *Model) keyInput(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "tab":
-		if name := matchView(m.input.Value()); name != "" {
+		if name := matchView(m.input.Value()); m.mode == command && name != "" {
 			m.input.SetValue(name)
 			m.input.CursorEnd()
 		}
@@ -529,11 +565,11 @@ func (m *Model) remove() tea.Cmd {
 	return m.propose(append(slices.Clone(m.pending), app.Edit{Op: "remove", Entry: app.Entry{Kind: kind, Name: name}}), false)
 }
 
-// without is the pending list less the adds and removes of name of kind, and
+// without is the pending list less the edits of name of kind, and
 // whether there were any.
 func (m *Model) without(kind, name string) ([]app.Edit, bool) {
 	out := slices.DeleteFunc(slices.Clone(m.pending), func(e app.Edit) bool {
-		return (e.Op == "add" || e.Op == "remove") && e.Entry.Kind == kind && e.Entry.Name == name
+		return (e.Op == "add" || e.Op == "remove" || e.Op == "range") && e.Entry.Kind == kind && e.Entry.Name == name
 	})
 	return out, len(out) < len(m.pending)
 }
@@ -606,7 +642,7 @@ func (m *Model) details() {
 			}
 		}
 		if kinds[m.view] != "system" {
-			b.WriteString("\nTo change the range, press a and type " + name + "@<range>.\n")
+			b.WriteString("\nPress e to edit a declared version range.\n")
 		}
 	}
 	m.openPager("details › "+name, b.String())

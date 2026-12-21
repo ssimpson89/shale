@@ -14,9 +14,9 @@ func newRemoveCmd(g *globalFlags) *cobra.Command {
 		Long: "Remove entries wherever shale.yml defines them, then resolve versions into\n" +
 			"shale.lock; both files are written only when that works. shale.yml says what each\n" +
 			"name is; --python or --system is needed only when a name is two kinds.\n\n" +
-			"With --variant, only that variant's own entries are removed. An entry in the\n" +
-			"shared section belongs to every variant: to drop it from one, move it into\n" +
-			"the variants that need it.",
+			"With --variant, remove the local entry if present (revealing any shared\n" +
+			"value). For an inherited entry, exclude it only from that variant.\n" +
+			"Use add --variant with no range to restore the shared value.",
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			entries, err := kind.entries(args, false)

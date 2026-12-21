@@ -48,6 +48,7 @@ func (f *File) Merged(name string) (*Merged, error) {
 		}
 	}
 	def := cloneDef(f.Shared)
+	v.Exclude.apply(&def)
 	overlay(&def, cloneDef(v.Definition))
 	applyDefaults(&def)
 
@@ -238,6 +239,9 @@ func applyDefaults(d *Definition) {
 	ip := d.Python.Interpreter
 	if ip.Path == "" {
 		ip.Path = "/usr/bin/python3"
+		if pythonPackage.MatchString(ip.Package) {
+			ip.Path = "/usr/bin/" + ip.Package
+		}
 	}
 	if ip.DevelPackage == "" {
 		if ip.Package != "" {

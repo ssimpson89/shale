@@ -16,8 +16,7 @@ What is not there yet, roughly in order. Issues and pull requests welcome.
 
 ## Terminal UI
 
-`shale ui` browses, edits (with a review of the diff before anything is written) and builds. Not there yet: Galaxy
-search when adding (it takes an exact name today), editing a range in place, an engines view, and push.
+Future additions include an engines view and publishing from `shale ui`.
 
 ## Known limits
 
@@ -37,5 +36,4 @@ the next step.
 
 ## Later
 
-- An MCP server, so an AI assistant can edit, check and build a project.
 - Apple's `container` as an engine on macOS.

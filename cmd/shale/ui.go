@@ -16,7 +16,8 @@ func newUICmd(g *globalFlags) *cobra.Command {
 		Long: "Open a full-screen terminal UI on the project: collections, Python packages,\n" +
 			"system packages and variants with a column per variant, the problems\n" +
 			"shale check finds, and builds.\n\n" +
-			"a adds, x removes, u updates; the changes wait as pending until you press r,\n" +
+			"s searches Galaxy, e edits a range, a adds, x removes and u updates.\n" +
+			"Changes wait as pending until you press r,\n" +
 			"which shows the shale.yml diff and what moves in shale.lock. Nothing is\n" +
 			"written until you accept it there. b builds every variant for this machine.\n" +
 			"? lists every key.",

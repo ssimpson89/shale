@@ -22,6 +22,8 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      - name: Check the Ascender example and its committed lock
+        run: go run ./cmd/shale --dir examples/ascender check
       - run: go test -race ./...
 
   goreleaser-check:

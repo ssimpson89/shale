@@ -7,6 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/ssimpson89/shale/internal/app"
+	"github.com/ssimpson89/shale/internal/pypi"
+	"github.com/ssimpson89/shale/internal/spec"
 )
 
 // addState is the add screen: what kind is being added, which variants get
@@ -17,6 +19,61 @@ type addState struct {
 	on       []bool
 	col      int
 	err      string
+	ranges   []app.Edit // one per declaration when editing an existing range
+}
+
+// startRange edits the actual YAML requirement, not a resolved pin. A
+// collection can be declared separately in several variants.
+func (m *Model) startRange() tea.Cmd {
+	if !m.usable() {
+		return nil
+	}
+	kind, name := kinds[m.view], m.selected()
+	if name == "" || (kind != "python" && kind != "collection") {
+		m.setError("select a collection or Python package to edit")
+		return nil
+	}
+	f := m.ws.File
+	if m.preview != nil {
+		f = m.preview.File()
+	}
+	a := addState{kind: kind}
+	collect := func(variant string, d spec.Definition) {
+		entry := app.Entry{Kind: kind, Name: name}
+		if kind == "collection" {
+			c, ok := d.Collections[name]
+			if !ok {
+				return
+			}
+			entry.Range = c.Version
+		} else {
+			if d.Python == nil {
+				return
+			}
+			entry.Name = ""
+			for pkg, rng := range d.Python.Packages {
+				if pypi.NormalizeName(pkg) == pypi.NormalizeName(name) {
+					entry.Name, entry.Range = pkg, rng
+					break
+				}
+			}
+			if entry.Name == "" {
+				return
+			}
+		}
+		a.ranges = append(a.ranges, app.Edit{Op: "range", Entry: entry, Variant: variant})
+	}
+	collect("", f.Shared)
+	for _, v := range f.VariantOrder {
+		collect(v, f.Variants[v].Definition)
+	}
+	if len(a.ranges) == 0 {
+		m.setError("no editable range in shale.yml. Press enter for details")
+		return nil
+	}
+	m.add = a
+	m.startInput(adding, a.ranges[0].Entry.Range)
+	return nil
 }
 
 // startAdd opens the add screen for the current view's kind, with the input
@@ -42,6 +99,20 @@ func (m *Model) startAdd(prefill string) tea.Cmd {
 
 func (m *Model) keyAdd(k tea.KeyPressMsg) tea.Cmd {
 	a := &m.add
+	if m.busy != "" && k.String() != "esc" {
+		return nil
+	}
+	if len(a.ranges) > 0 && (k.String() == "tab" || k.String() == "shift+tab") {
+		a.ranges[a.col].Entry.Range = m.input.Value()
+		step := 1
+		if k.String() == "shift+tab" {
+			step = -1
+		}
+		a.col = (a.col + step + len(a.ranges)) % len(a.ranges)
+		a.err = ""
+		m.startInput(adding, a.ranges[a.col].Entry.Range)
+		return nil
+	}
 	switch k.String() {
 	case "esc":
 		m.mode = browse
@@ -56,13 +127,13 @@ func (m *Model) keyAdd(k tea.KeyPressMsg) tea.Cmd {
 		a.col = (a.col + len(a.on) - 1) % len(a.on)
 		return nil
 	case "space":
+		if len(a.ranges) > 0 {
+			return nil
+		}
 		a.on[a.col] = !a.on[a.col]
 		a.err = ""
 		return nil
 	case "enter":
-		if m.busy != "" {
-			return nil
-		}
 		edits, err := m.addEdits()
 		if err != nil {
 			a.err = err.Error()
@@ -81,12 +152,17 @@ func (m *Model) keyAdd(k tea.KeyPressMsg) tea.Cmd {
 // every variant is picked, else one per picked variant.
 func (m *Model) addEdits() ([]app.Edit, error) {
 	a := m.add
+	if len(a.ranges) > 0 {
+		edit := a.ranges[a.col]
+		edit.Entry.Range = strings.TrimSpace(m.input.Value())
+		return []app.Edit{edit}, nil
+	}
 	name, rng, hasRange := strings.Cut(strings.TrimSpace(m.input.Value()), "@")
 	if err := checkName(a.kind, name); err != nil {
 		return nil, err
 	}
 	if hasRange && rng == "" {
-		return nil, fmt.Errorf("give a range after @, for example %s@\">=1,<2\"", name)
+		return nil, fmt.Errorf("give a range after @, for example %s@>=1,<2", name)
 	}
 	if hasRange && a.kind == "system" {
 		return nil, fmt.Errorf("system packages take no version")
@@ -234,11 +310,16 @@ func diffBody(d string) []string {
 
 // describe is one pending change in words.
 func describe(e app.Edit) string {
-	where := "every variant"
+	where := "the shared section"
 	if e.Variant != "" {
 		where = "variant " + e.Variant
 	}
 	switch e.Op {
+	case "range":
+		if e.Entry.Range == "" {
+			return "clear the range for " + e.Entry.Name + " in " + where
+		}
+		return "set " + e.Entry.Name + " to " + e.Entry.Range + " in " + where
 	case "add":
 		s := "add " + e.Entry.Kind + " " + e.Entry.Name
 		if e.Entry.Range != "" {

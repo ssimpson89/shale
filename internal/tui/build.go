@@ -52,27 +52,31 @@ const maxLog = 5000 // lines kept per step
 // startBuild builds every variant for this machine's platform, with the image
 // tests, the way shale build does with no arguments.
 func (m *Model) startBuild() tea.Cmd {
-	m.switchView("builds")
 	if m.build != nil && m.build.running {
+		m.switchView("builds")
 		return nil
 	}
 	if !m.usable() {
 		return nil
 	}
-	opts := app.BuildOptions{Test: true}
-	variants, platform, _ := opts.Plan(m.ws)
-	if platform == "" {
-		m.setError(fmt.Sprintf("this machine is %s, which platforms: does not list, so nothing can be built here", app.NativePlatform()))
+	if len(m.pending) > 0 {
+		m.mode = review
+		m.openReview()
+		m.setStatus("write or discard edits, then press b to build")
 		return nil
 	}
+	opts := app.BuildOptions{Test: true}
+	if err := opts.Check(m.ws); err != nil {
+		m.openPager("build", err.Error())
+		return nil
+	}
+	variants, platform, _ := opts.Plan(m.ws)
 	unlock, err := m.ws.Exclusive()
 	if err != nil {
 		m.showError(err)
 		return nil
 	}
-	if len(m.pending) > 0 {
-		m.setStatus(fmt.Sprintf("building shale.yml as written; %d pending changes are not in this build", len(m.pending)))
-	}
+	m.switchView("builds")
 	b := &buildState{
 		title:    strings.Join(variants, ", ") + " · " + platform,
 		running:  true,
@@ -109,6 +113,7 @@ func (m *Model) startBuild() tea.Cmd {
 func runBuild(ctx context.Context, dir string, s app.Settings, opts app.BuildOptions, stale bool,
 	run func(context.Context, *app.Workspace, app.Settings, app.BuildOptions, func(*app.BuildOutput)) error, ch chan<- buildMsg) error {
 	w := &lineWriter{ch: ch}
+	defer w.flush()
 	s.Progress = w
 	ws, err := app.Open(dir)
 	if err != nil {
@@ -116,7 +121,7 @@ func runBuild(ctx context.Context, dir string, s app.Settings, opts app.BuildOpt
 	}
 	if stale {
 		w.begin(0)
-		res, err := app.RefreshLock(ctx, ws, s, false)
+		res, err := app.RefreshLock(ctx, ws, s, s.CI)
 		if err != nil {
 			return err
 		}
@@ -263,6 +268,11 @@ func (m *Model) onBuild(msg buildMsg) tea.Cmd {
 			b.steps[0].log = append(b.steps[0].log, "error: "+msg.err.Error())
 			b.steps[0].state = "failed"
 		}
+		for i := range b.steps {
+			if b.steps[i].state == "pending" {
+				b.steps[i].state = "not run"
+			}
+		}
 		cmd := m.reread()
 		var failed []string
 		for i := len(b.steps) - 1; i >= 0; i-- {
@@ -295,6 +305,9 @@ func (m *Model) onBuild(msg buildMsg) tea.Cmd {
 // written shale.lock, and works the pending changes out again against them:
 // a preview of the old files could not be written.
 func (m *Model) reread() tea.Cmd {
+	if m.mode == review {
+		m.mode = browse // the diff is about to change
+	}
 	edits, fromAdd := m.pending, false
 	if m.busy != "" {
 		if m.stopBusy != nil {
@@ -346,6 +359,11 @@ func (m *Model) keyBuild(key string) (tea.Cmd, bool) {
 		b.cursor, b.follow = min(len(b.steps)-1, b.cursor+1), false
 	case "f":
 		b.follow = true
+		for i, st := range b.steps {
+			if st.state == "running" {
+				b.cursor = i
+			}
+		}
 	case "l":
 		st := b.steps[b.cursor]
 		m.openPager("log › "+st.name, strings.Join(st.log, "\n"))

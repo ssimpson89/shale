@@ -36,6 +36,9 @@ type BuildOptions struct {
 	Test     bool
 }
 
+// ErrNoNativePlatform means a default build would produce no images.
+var ErrNoNativePlatform = errors.New("nothing was built")
+
 // Check reports an unknown variant, a platform that is not in platforms:, or
 // a version that is not a tag. shale build calls it before anything else.
 func (o BuildOptions) Check(ws *Workspace) error {
@@ -44,11 +47,19 @@ func (o BuildOptions) Check(ws *Workspace) error {
 			return err
 		}
 	}
-	if all := ws.Platforms(); o.Platform != "" && !slices.Contains(all, o.Platform) {
+	all := ws.Platforms()
+	if len(all) == 0 {
+		return errors.New("no platforms available to build")
+	}
+	if o.Platform != "" && !slices.Contains(all, o.Platform) {
 		return fmt.Errorf("--platform %s is not in platforms: (%s)", o.Platform, strings.Join(all, ", "))
 	}
 	if o.Version != "" && !spec.ValidTag(o.Version) {
 		return fmt.Errorf("--version %q is not a valid image tag: letters, digits and _ . - (not first)", o.Version)
+	}
+	if o.Platform == "" && !slices.Contains(all, NativePlatform()) {
+		return fmt.Errorf("%w for %s. Run on a listed platform (%s) or use %s",
+			ErrNoNativePlatform, NativePlatform(), strings.Join(all, ", "), BuildCommand(o.Variants, all[0], o.Version))
 	}
 	return nil
 }
@@ -62,10 +73,8 @@ func (ws *Workspace) Platforms() []string {
 	return r.Platforms
 }
 
-// Plan is what shale build builds: the variants for one platform. Without
-// --platform that is this machine's, so every build is native; platform is ""
-// when platforms: does not list it. Skipped are the platforms in platforms:
-// that are not built.
+// Plan returns the build targets after Check succeeds. Only a default
+// build suggests other platforms. An explicit --platform selects just one.
 func (o BuildOptions) Plan(ws *Workspace) (variants []string, platform string, skipped []string) {
 	variants = o.Variants
 	if len(variants) == 0 {
@@ -74,14 +83,11 @@ func (o BuildOptions) Plan(ws *Workspace) (variants []string, platform string, s
 	platform = o.Platform
 	if platform == "" {
 		platform = NativePlatform()
-	}
-	for _, p := range ws.Platforms() {
-		if p != platform {
-			skipped = append(skipped, p)
+		for _, p := range ws.Platforms() {
+			if p != platform {
+				skipped = append(skipped, p)
+			}
 		}
-	}
-	if !slices.Contains(ws.Platforms(), platform) {
-		return nil, "", skipped
 	}
 	return variants, platform, skipped
 }
@@ -198,9 +204,6 @@ func Build(ctx context.Context, ws *Workspace, s Settings, o BuildOptions, done 
 		return fmt.Errorf("shale.lock %s; run shale check --fix", st[0].Message())
 	}
 	variants, platform, _ := o.Plan(ws)
-	if len(variants) == 0 {
-		return nil
-	}
 	progress := s.Progress
 	if progress == nil {
 		progress = io.Discard
