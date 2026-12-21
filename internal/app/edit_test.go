@@ -165,21 +165,41 @@ func TestAddCollectionNotFoundNamesServers(t *testing.T) {
 	}
 }
 
-func TestAddCollectionExistingMappingRefused(t *testing.T) {
-	y := strings.Replace(editYML, `      ansible.posix: "2.2.2"
-      community.general: "13.4.0"`, `      ansible.posix: "2.2.2"
-      community.general:
-        version: "13.4.0"
-        source: galaxy`, 1)
-	ws := open(t, y)
-	before := disk(t, ws)
-	g := fakeGalaxy{"community.general": {{Version: "13.5.0"}}}
-	_, err := add1(context.Background(), ws, testSettings(g), "collection", "community.general", ">=13", "default")
-	if err == nil || !strings.Contains(err.Error(), "holds a mapping") {
-		t.Fatalf("got %v", err)
+func TestChangeCollectionKeepsSource(t *testing.T) {
+	const y = `schema: shale/v1
+base: {image: rockylinux/rockylinux:10}
+ansible_core: ">=2.20,<2.21"
+galaxy:
+  servers:
+    - {name: public, url: https://galaxy.example/}
+    - {name: hub, url: https://hub.example/}
+collections:
+  mycorp.internal:
+    version: "1.0.0"
+    source: hub
+variants:
+  default: {}
+  other: {}
+`
+	s := testSettings(nil)
+	s.Galaxy = func(server spec.GalaxyServer) resolve.GalaxySource {
+		if server.Name == "hub" {
+			return fakeGalaxy{"mycorp.internal": {{Version: "2.0.0"}}}
+		}
+		return fakeGalaxy{"mycorp.internal": {{Version: "1.0.0"}}}
 	}
-	if disk(t, ws) != before {
-		t.Error("file changed")
+	for _, variant := range []string{"", "default"} {
+		ws := open(t, y)
+		if _, err := add1(t.Context(), ws, s, "collection", "mycorp.internal", ">=2", variant); err != nil {
+			t.Fatal(err)
+		}
+		r, err := ws.File.Merged("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := r.Def.Collections["mycorp.internal"]; c.Version != ">=2" || c.Source != "hub" {
+			t.Fatalf("%+v", c)
+		}
 	}
 }
 
@@ -218,15 +238,30 @@ func TestAddPythonRangeAndSystem(t *testing.T) {
 	}
 }
 
-func TestRemoveSharedForOneVariantIsRefused(t *testing.T) {
+func TestExcludeAndRestoreSharedEntry(t *testing.T) {
 	ws := open(t, editYML)
-	before := disk(t, ws)
-	_, err := remove1(ws, "python", "proxmoxer", "legacy")
-	if err == nil || !strings.Contains(err.Error(), "move it into the variants that need it") {
-		t.Fatalf("got %v", err)
+	if _, err := remove1(ws, "python", "proxmoxer", "legacy"); err != nil {
+		t.Fatal(err)
 	}
-	if disk(t, ws) != before {
-		t.Error("file changed")
+	r, _ := ws.File.Merged("legacy")
+	if _, ok := r.Def.Python.Packages["proxmoxer"]; ok {
+		t.Fatal("still inherited")
+	}
+	if _, err := remove1(ws, "python", "proxmoxer", "legacy"); err == nil {
+		t.Fatal("duplicate exclusion accepted")
+	}
+	if _, err := add1(t.Context(), ws, testSettings(nil), "python", "proxmoxer", "", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = ws.File.Merged("legacy")
+	if r.Def.Python.Packages["proxmoxer"] != ">=2.3" || strings.Contains(disk(t, ws), "exclude:") {
+		t.Fatal(disk(t, ws))
+	}
+	if _, err := remove1(ws, "python", "proxmoxer", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remove1(ws, "python", "proxmoxer", ""); err != nil || strings.Contains(disk(t, ws), "exclude:") {
+		t.Fatalf("global removal: %v %s", err, disk(t, ws))
 	}
 	if _, err := remove1(ws, "python", "nothing", "legacy"); err == nil || !strings.Contains(err.Error(), "not defined for variant legacy") {
 		t.Errorf("unknown entry: %v", err)
@@ -469,5 +504,19 @@ func TestRemovePythonEverySpelling(t *testing.T) {
 	ws = open(t, y)
 	if _, err := remove1(ws, "python", "pyyaml", "default"); err != nil {
 		t.Fatalf("other spelling: %v", err)
+	}
+}
+
+func TestChangeSharedRangeSkipsExcludedLegacy(t *testing.T) {
+	y := strings.Replace(editYML, "variants:", "collections:\n  community.proxmox: \"1.0.0\"\nvariants:", 1)
+	y = strings.Replace(y, "  legacy:", "  legacy:\n    exclude: {collections: [community.proxmox]}", 1)
+	ws := open(t, y)
+	g := fakeGalaxy{"community.proxmox": {{Version: "2.0.0", RequiresAnsible: ">=2.17.0"}}}
+	if _, err := add1(t.Context(), ws, testSettings(g), "collection", "community.proxmox", "2.0.0", ""); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := ws.File.Merged("legacy")
+	if _, ok := r.Def.Collections["community.proxmox"]; ok {
+		t.Fatal(disk(t, ws))
 	}
 }

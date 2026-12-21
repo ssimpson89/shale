@@ -186,3 +186,38 @@ func TestUserGalaxyServerWinsOverDefault(t *testing.T) {
 		t.Error("unknown name resolved")
 	}
 }
+
+func TestVersionedInterpreterDefaultsAndVariantOverrides(t *testing.T) {
+	f, err := Parse([]byte(`schema: shale/v1
+base: {image: rockylinux/rockylinux:9}
+ansible_core: ">=2.16,<2.17"
+python:
+  interpreter: {package: python3.11}
+files: [{content: shared, dest: /etc/config}]
+variants:
+  default: {}
+  custom:
+    python:
+      interpreter: {path: /opt/python3.11}
+    files: [{content: custom, dest: /etc/config}]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := Validate(f); len(fs) != 0 {
+		t.Fatal(fs)
+	}
+	for name, path := range map[string]string{"default": "/usr/bin/python3.11", "custom": "/opt/python3.11"} {
+		r, err := f.Merged(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		py := r.Def.Python
+		if py.Version != "3.11" || py.Interpreter.Path != path || py.Interpreter.DevelPackage != "python3.11-devel" {
+			t.Errorf("%s: %+v", name, py)
+		}
+		if len(r.Def.Files) != 1 || (name == "custom" && r.Def.Files[0].Content != "custom") {
+			t.Errorf("files: %+v", r.Def.Files)
+		}
+	}
+}

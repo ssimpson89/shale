@@ -19,9 +19,17 @@ type File struct {
 	VariantOrder []string `yaml:"-"`
 }
 
-// Variant is a named image: a Definition that overrides or extends the shared
-// one.
+// Exclusions remove shared requirements before applying a variant's own
+// definition. Dependencies and built-in packages are still resolved normally.
+type Exclusions struct {
+	Collections []string `yaml:"collections"`
+	Python      []string `yaml:"python"`
+	System      []string `yaml:"system"`
+}
+
+// Variant describes one named image.
 type Variant struct {
+	Exclude    Exclusions `yaml:"exclude,omitempty"`
 	Definition `yaml:",inline"`
 }
 

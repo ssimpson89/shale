@@ -180,8 +180,16 @@ func Servers(def spec.Definition, client func(spec.GalaxyServer) GalaxySource) [
 	return out
 }
 
-// FindVersions lists name's versions from the first of servers that has it.
-func FindVersions(ctx context.Context, servers []NamedSource, name string) (NamedSource, []galaxy.VersionSummary, error) {
+// FindVersions searches only the named source when set. Otherwise the first
+// server with the collection wins.
+func FindVersions(ctx context.Context, servers []NamedSource, name, source string) (NamedSource, []galaxy.VersionSummary, error) {
+	if source != "" {
+		i := slices.IndexFunc(servers, func(s NamedSource) bool { return s.Name == source })
+		if i < 0 {
+			return NamedSource{}, nil, fmt.Errorf("collection %s names the Galaxy server %q, which is not defined", name, source)
+		}
+		servers = servers[i : i+1]
+	}
 	ns, n, err := splitName(name)
 	if err != nil {
 		return NamedSource{}, nil, err
@@ -227,15 +235,7 @@ func (r *resolver) find(ctx context.Context, name string) ([]galaxy.VersionSumma
 	if ok {
 		return vs, nil
 	}
-	candidates := r.servers
-	if want := r.source[name]; want != "" {
-		i := slices.IndexFunc(r.servers, func(s NamedSource) bool { return s.Name == want })
-		if i < 0 {
-			return nil, fmt.Errorf("collection %s names the Galaxy server %q, which is not defined", name, want)
-		}
-		candidates = r.servers[i : i+1]
-	}
-	home, vs, err := FindVersions(ctx, candidates, name)
+	home, vs, err := FindVersions(ctx, r.servers, name, r.source[name])
 	if err != nil {
 		return nil, err
 	}

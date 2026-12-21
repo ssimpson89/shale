@@ -106,7 +106,7 @@ func Held(ctx context.Context, ws *Workspace, s Settings, names []string) ([]str
 			if err != nil {
 				continue
 			}
-			_, vs, err := resolve.FindVersions(ctx, servers, c)
+			_, vs, err := resolve.FindVersions(ctx, servers, c, req.Source)
 			if err != nil {
 				return nil, err
 			}

@@ -87,7 +87,7 @@ func TestRemoveInfersKind(t *testing.T) {
 	if code, _, errb = exec(t, "--dir", dir, "remove", "boto3"); code != 0 {
 		t.Fatalf("python: code %d err %q", code, errb)
 	}
-	if code, _, errb = exec(t, "--dir", dir, "remove", "rsync", "--variant", "legacy"); code != exitFailed || !strings.Contains(errb, "move it into the variants that need it") {
+	if code, _, errb = exec(t, "--dir", dir, "remove", "rsync", "--variant", "legacy"); code != exitOK || !strings.Contains(eeYML(t, dir), "exclude:") {
 		t.Fatalf("system: code %d err %q", code, errb)
 	}
 	got := eeYML(t, dir)

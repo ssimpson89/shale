@@ -19,8 +19,8 @@ func newAddCmd(g *globalFlags) *cobra.Command {
 			"  shale add community.general@\">=13,<14\"      with a version range\n" +
 			"  shale add boto3 --python                    a Python package\n" +
 			"  shale add sshpass --system                  an rpm\n\n" +
-			"Entries go in the shared top level, which every variant inherits. Use\n" +
-			"--variant NAME to add to one variant only.\n\n" +
+			"Entries go in the shared section by default. Use --variant NAME to add to\n" +
+			"one variant. Adding an excluded name without a range restores inheritance.\n\n" +
 			"With no version, a collection gets a range starting at its newest release\n" +
 			"that works with the variant's ansible-core (for example >=13.4.0,<14). A\n" +
 			"Python package gets no constraint.",
