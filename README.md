@@ -6,7 +6,7 @@
 </p>
 <h1 align="center">shale</h1>
 
-<p align="center"><strong>Build Ansible execution environments from one file.</strong></p>
+<p align="center"><strong>Package everything your Ansible playbooks need in one container image.</strong></p>
 
 <p align="center">
   <a href="https://github.com/ssimpson89/shale/actions/workflows/ci.yml"><img src="https://github.com/ssimpson89/shale/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
@@ -14,34 +14,52 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/ssimpson89/shale" alt="license"></a>
 </p>
 
-You write `shale.yml`. shale picks exact versions, records them in `shale.lock`, builds the image with Docker, Podman or
-buildah, tests it the way a controller runs it, and publishes it to your registry.
+An Ansible execution environment is a container image with Ansible and the tools
+your playbooks use. Shale builds and tests that image for you.
+
+List your collections, Python packages and system tools in `shale.yml`, or use
+`shale init --quickstart` to get a working example. Run `shale build` to try it
+locally. When you're ready to share it, `shale push` publishes the image to
+your registry.
+
+[Install Shale](#install) · [Build your first image](#quick-start) · [Use MCP](#use-shale-with-mcp) · [Browse the YAML reference](docs/shale.yml.reference)
 
 ## Install
 
-shale is one static binary for Linux and macOS, on amd64 and arm64. Every
-[release](https://github.com/ssimpson89/shale/releases) has Homebrew casks, an .rpm, a .deb and tarballs.
+Shale runs on Linux and macOS, on both amd64 and arm64. To build images,
+you'll also need `python3` and a container engine. Choose Docker with Buildx,
+Podman, or Buildah on Linux.
 
-**Homebrew** (macOS and Linux):
+### Homebrew
 
 ```sh
-brew install ssimpson89/tap/shale        # stable releases (betas until the first stable one)
-brew install ssimpson89/tap/shale@beta   # every release
+brew install ssimpson89/tap/shale
 ```
 
-**Fedora, RHEL, Rocky Linux, AlmaLinux**: download the `.rpm` for your architecture from the release, then
+For the latest beta, use `brew install ssimpson89/tap/shale@beta`.
+
+<details>
+<summary>Install from a Linux package, tarball or Go</summary>
+
+Download the package for your architecture from the
+[releases page](https://github.com/ssimpson89/shale/releases).
+
+**Fedora, RHEL, Rocky Linux and AlmaLinux**
 
 ```sh
 sudo dnf install ./shale-*.x86_64.rpm    # or ./shale-*.aarch64.rpm
 ```
 
-**Debian, Ubuntu**: download the `.deb`, then
+**Debian and Ubuntu**
 
 ```sh
 sudo apt install ./shale_*_amd64.deb     # or ./shale_*_arm64.deb
 ```
 
-**Tarball**, with the checksum checked:
+**Tarball**
+
+Set `VERSION` to your release number without the leading `v`. These commands
+download the archive, verify its checksum and install the binary.
 
 ```sh
 VERSION=0.0.1-beta
@@ -54,25 +72,47 @@ sudo install shale /usr/local/bin/shale
 shale version
 ```
 
-**Go** 1.27 or newer:
+**Go 1.27 or newer**
 
 ```sh
 go install github.com/ssimpson89/shale/cmd/shale@latest
 ```
 
-You also need a container engine (Docker with buildx, Podman, or on Linux buildah) and `python3` on the host.
+</details>
 
 ## Quick start
 
+Open an empty directory and run these two commands.
+
 ```sh
-shale init                      # write a starter shale.yml
-# set image: to your registry, e.g. ghcr.io/you/my-ee
-shale add community.general     # add a collection; shale picks the version
-shale build                     # build and test the image for this machine
-shale push                      # publish it
+shale init --quickstart
+shale build
 ```
 
-A small `shale.yml`:
+The first command writes `shale.yml` for your machine. The second resolves
+dependencies, writes `shale.lock` and builds a Rocky Linux 10 image with
+ansible-core 2.21. Shale then checks that Ansible Runner starts and runs an
+Ansible ping against localhost inside the container. You don't need a registry account to try it.
+
+The starter includes `ansible.posix` with `rsync` for synchronizing files and
+`community.general` with `jmespath` for querying JSON. Prefer to choose your
+own collections? Start with `shale init`. If you already have an
+`execution-environment.yml`, use `shale init --from ansible-builder`.
+
+### Make it yours
+
+Run `shale ui` to browse collections and review changes in your terminal.
+You can also edit `shale.yml` directly or use the CLI.
+
+```sh
+shale add ansible.utils
+shale add --python requests
+shale add --system sudo
+shale build
+```
+
+Here's the quickstart configuration for an amd64 machine with an example
+registry path. Use your own `image` name when you build for a registry.
 
 ```yaml
 schema: shale/v1
@@ -82,73 +122,134 @@ platforms: [linux/amd64]  # use linux/arm64 on an arm64 runner
 
 base:
   image: rockylinux/rockylinux:10
-ansible_core: ">=2.20,<2.21"
-
+  update: true
+ansible_core: ">=2.21,<2.22"
 collections:
-  community.general: ">=13,<14"
   ansible.posix: ">=2,<3"
+  community.general: ">=13,<14"
 python:
   packages:
-    boto3: ">=1.35"
+    jmespath: ">=1,<2"
 system:
   runtime: [rsync]
 ```
 
-[`examples/ascender`](examples/ascender/shale.yml) is a complete project with two variants.
+Set `base.update` to apply system updates and list extra RPMs under
+`system.runtime`. Shale handles the package manager commands.
+[Learn how system updates work](docs/usage.md#system-packages-and-updates).
 
-## Why shale
+### Share your environment
 
-- **One file, one lock.** `shale.yml` says what you want; `shale.lock` records every collection tarball, Python wheel and
-  base image digest by hash. Commit both, and the same lock builds the same image on any machine.
-- **Edits that keep your file.** `shale add` and `shale remove` change `shale.yml` in place, keeping comments and layout,
-  and write nothing unless the new versions resolve.
-- **Checked before it builds.** `shale check` validates `shale.yml` and the lock in milliseconds, with no network, and
-  points at the line: `shale.yml:12: collections.community.general: ...`.
-- **Tested like a controller runs it.** Every build runs ansible and ansible-runner through the image's
-  entrypoint, as a random uid in group 0 with an empty `/runner`, checks every collection is installed, then runs
-  your own `test:` commands.
-- **Offline builds.** Python packages are downloaded and verified on the host, where your proxy, CA and credentials
-  are; the build installs them with no network. Galaxy hubs, private Python indexes and registry mirrors are
-  supported.
-- **Variants.** One file builds several images (say, a current and a legacy ansible-core) with shared requirements.
-  Each variant can override or [exclude individual dependencies](docs/usage.md#variant-exclusions). They are tagged `<image>:<version>` and `<image>:<version>-<variant>`.
-- **Safe publishing.** `shale push` refuses to push without a version, refuses to move a version tag to a different
-  image, and tags nothing unless every platform made it. CI with one runner per architecture is built in.
-- **Coming from ansible-builder?** `shale init --from ansible-builder` converts your `execution-environment.yml`
-  files.
+Commit `shale.yml` and `shale.lock` together. The lock records exact collection
+and Python package versions and image digests so your team and CI can reuse
+them. RPM versions depend on the repositories available at build time.
+
+Run `shale check` to validate both files offline. To publish, sign in to your
+registry and set `image` and `version` in `shale.yml`. Build again after changing
+either value so the local image has the tag that `shale push` expects.
+
+```sh
+shale build
+shale push
+```
+
+## Use Shale with MCP
+
+You can ask Claude Code or Codex to check your project and explain its
+dependencies through the Model Context Protocol (MCP). Start in the directory
+containing `shale.yml` with `shale` on your `PATH`. Your client starts and stops
+the server for you.
+
+### Just for this session
+
+Pick one command. Neither saves a server to your account or project settings.
+
+**Claude Code**
+
+```sh
+claude --mcp-config '{"mcpServers":{"shale":{"command":"shale","args":["mcp"]}}}'
+```
+
+**Codex CLI**
+
+```sh
+codex -c 'mcp_servers.shale={command="shale",args=["mcp"]}'
+```
+
+Type `/mcp` to check the connection. Try asking “Use Shale to check my lockfile
+and list the collections in this project.”
+
+By default, `shale_check` and `shale_show` only read your project. To preview
+changes, use `["mcp","--allow-preview"]` for the arguments above. Previews use
+the network and leave your files unchanged. Builds require a separate
+`--allow-build` flag and can run project commands. Enable it only for projects
+you trust. See [MCP tools and examples](docs/usage.md#mcp).
+
+### Save the connection for later
+
+For a private Claude Code connection limited to the current project, run
+this once from the directory containing `shale.yml`.
+
+```sh
+claude mcp add --scope local --transport stdio shale -- shale mcp --dir "$PWD"
+```
+
+To load Shale across projects instead, choose the command for your client.
+Start the client in the directory containing the `shale.yml` you want to use.
+
+```sh
+# Claude Code
+claude mcp add --scope user --transport stdio shale -- shale mcp
+
+# Codex CLI
+codex mcp add shale -- shale mcp
+```
+
+Remove a saved connection with `claude mcp remove --scope local shale`
+(use `--scope user` for the user-wide connection) or `codex mcp remove shale`.
+
+## More ways to use Shale
+
+- **Support multiple Ansible versions.** Share dependencies across [variants](docs/usage.md#variant-exclusions) and override them for older projects. The [Ascender example](examples/ascender/shale.yml) builds two images from one file.
+- **Test your tools.** Shale checks Ansible, Runner, SSH, Git and your collections. Add `test.commands` for checks specific to your playbooks.
+- **Use private repositories.** Configure [proxies and mirrors](docs/usage.md#behind-a-proxy-or-a-mirror), Galaxy servers and Python indexes. Shale verifies Python packages on the host and installs them offline inside the build.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `shale init` | Write a starter `shale.yml` (`--from ansible-builder` to convert) |
-| `shale add <name>` | Add a collection, or a package with `--python` / `--system` |
-| `shale remove <name>` | Remove an entry |
-| `shale update [name]` | Move versions to the newest `shale.yml` allows |
-| `shale check` | Is `shale.yml` valid and `shale.lock` current? `--fix` re-resolves |
-| `shale build [variant]` | Build and test the images |
-| `shale push [variant]` | Publish the built images |
-| `shale show [name]` | What each variant has, or why something is there |
-| `shale mcp` | Serve checks and package information over stdio. Opt into edit previews with `--allow-preview` or builds with `--allow-build`. [MCP setup](docs/usage.md#mcp) |
-| `shale ui` | Search Galaxy with `s`, edit ranges with `e`, review with `r` and build with `b` |
+| `shale init` | Create a minimal project. Add `--quickstart` for common collections. |
+| `shale add <name>` | Add a collection, a Python package (`--python`) or an RPM (`--system`). |
+| `shale remove <name>` | Remove a dependency. |
+| `shale update [name]` | Update one dependency or all of them within the ranges in `shale.yml`. |
+| `shale check` | Validate the project offline. Use `--fix` to refresh a missing or stale lock. |
+| `shale build [variant]` | Build and test images locally. |
+| `shale push [variant]` | Publish built images to your registry. |
+| `shale show [name]` | List dependencies or see why a package is included. |
+| `shale ui` | Search Galaxy with `s`, edit ranges with `e`, review with `r` and build with `b`. |
+| `shale mcp` | Start the MCP server over stdio. Optional flags include `--allow-preview` and `--allow-build`. |
 
-Every command takes `--help`.
+Add `--help` to any command for details.
 
 ## CI
 
+Use the committed lock to check that CI builds what you reviewed. With
+`CI=true`, Shale automatically enables `--locked` and stops if the lock is
+missing or out of date.
+
 ```sh
-shale build --locked     # CI=true implies --locked: a stale shale.lock fails the job
-shale push
+shale build --locked
+shale push                 # only in a job that should publish the image
 ```
 
-With a native runner per architecture, each runner runs `shale push --platform linux/<arch>` and one final job runs
-`shale push --merge`, which checks that every platform is there before it tags anything. The
-[usage guide](docs/usage.md#one-machine-per-architecture) has a complete GitHub Actions workflow.
+Building for both amd64 and arm64? Each runner can push its own image by
+digest. A final job verifies that all platforms are present before tagging
+the release. See the [GitHub Actions example](docs/usage.md#one-machine-per-architecture).
 
 ## Documentation
 
-- [Usage guide](docs/usage.md): every command, image names and labels, pushing, CI, proxies and mirrors.
-- [shale.yml reference](docs/shale.yml.reference): every key and its default.
+- [Usage guide](docs/usage.md) covers commands, registries, CI and proxies.
+- [YAML reference](docs/shale.yml.reference) lists every key and its default.
 
 ## Building from source
 
@@ -157,8 +258,8 @@ make build        # writes ./shale
 make test vet
 ```
 
-Releases are made with [GoReleaser](https://goreleaser.com) when a `v*` tag is pushed; see
-[RELEASING.md](RELEASING.md). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved and
+[RELEASING.md](RELEASING.md) for the release process.
 
 ## License
 

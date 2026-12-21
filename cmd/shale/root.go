@@ -14,7 +14,8 @@ func newRootCmd() *cobra.Command {
 		Short: "Build Ansible execution environment images from one YAML file",
 		Long: `shale builds Ansible execution environment images from one file, shale.yml.
 
-  shale init                      write a starter shale.yml
+  shale init                      write a minimal shale.yml
+  shale init --quickstart         include common collections and system updates
   shale add community.general     add a collection (--python or --system for packages)
   shale check                     is shale.yml valid and shale.lock up to date? (no network)
   shale check --fix               resolve versions again and rewrite shale.lock

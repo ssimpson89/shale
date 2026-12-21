@@ -7,9 +7,7 @@ import (
 	"path/filepath"
 )
 
-// Starter is the shale.yml that shale init writes for platform: the simplest
-// definition, with examples as comments. It is meant to be edited.
-func Starter(platform string) string {
+func starterBase(platform string) string {
 	return `# The Ansible execution environment shale builds. Edit it by hand or with
 # shale add / shale remove, then run shale build. Every key is described in
 # docs/shale.yml.reference in the shale repository.
@@ -21,6 +19,12 @@ version: 0.1.0
 platforms: [` + platform + `]
 base:
   image: rockylinux/rockylinux:10
+`
+}
+
+// Starter is the minimal shale.yml with examples as comments.
+func Starter(platform string) string {
+	return starterBase(platform) + `  # update: true  # Run dnf update before installing packages.
 ansible_core: ">=2.20,<2.21"
 collections:
   # amazon.aws: "9.5.0"
@@ -34,6 +38,25 @@ collections:
 # test:
 #   commands:
 #     - ansible-galaxy collection list
+`
+}
+
+// Quickstart includes plugins for common file and data tasks. Shale locks
+// exact versions at build time, so init needs no network or container engine.
+func Quickstart(platform string) string {
+	return starterBase(platform) + `  update: true  # Run dnf update before installing packages.
+
+# Rocky 10 ships Python 3.12.
+ansible_core: ">=2.21,<2.22"
+collections:
+  ansible.posix: ">=2,<3"
+  community.general: ">=13,<14"
+
+python:
+  packages:
+    jmespath: ">=1,<2"  # community.general.json_query
+system:
+  runtime: [rsync]  # RPMs to install with dnf, for ansible.posix.synchronize
 `
 }
 

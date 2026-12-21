@@ -1,10 +1,10 @@
 # shale usage
 
-    shale init                          # write a starter shale.yml
-    # edit shale.yml: set image: to your registry, e.g. ghcr.io/you/my-ee
-    shale add community.general         # add a collection; shale picks the version
+    shale init --quickstart             # write shale.yml with common collections
     shale build                         # build and test the image for this machine
-    shale push                          # publish it (every platform in platforms:)
+    # To publish, set image and version in shale.yml, then rebuild with that tag.
+    shale build
+    shale push                          # publish every configured platform
 
 shale builds Ansible execution environment images from one file, shale.yml. You
 list a base image, an ansible-core range, collections and packages; shale picks
@@ -21,7 +21,8 @@ linux/arm64. examples/ascender is a complete project with two variants.
 
 Run them in the project directory, or pass `--dir`.
 
-    shale init                      write a starter shale.yml
+    shale init                      write a minimal shale.yml
+    shale init --quickstart         include common collections and system updates
     shale add community.general     add a collection (--python or --system for packages)
     shale remove boto3              remove an entry
     shale update [name...]          move versions to the newest shale.yml allows
@@ -40,8 +41,13 @@ run `shale check --fix`, which resolves again (network, no engine). add,
 remove, update and build also keep shale.lock current. When shale.lock changes
 and shale.yml has a `version:`, shale warns you to bump it.
 
-`shale init` writes a starter with `image:`, `version:` and this machine's
-platform. `shale init --from ansible-builder [dir]` converts
+`shale init` writes a minimal Rocky Linux 10 project with ansible-core 2.20,
+this machine's platform and no collections. `shale init --quickstart` selects
+ansible-core 2.21 for Rocky's Python 3.12, enables system updates and includes
+`ansible.posix`, `community.general`, `rsync` and `jmespath`. Both commands
+write only `shale.yml` and work offline. Use `--force` to replace an existing file.
+
+`shale init --from ansible-builder [dir]` converts
 `execution-environment*.yml` files into a shale.yml, one variant per file:
 the file with the newest ansible-core becomes `default`, and what every
 file has in common goes in the top level. What it cannot convert is listed,
@@ -113,6 +119,9 @@ press `b` again to build. Ctrl+R reloads only when no edits are pending.
 In CI the UI requires a current lock just like the CLI.
 
 ## MCP
+
+For a single session or a saved connection, see the
+[Claude Code and Codex instructions](../README.md#use-shale-with-mcp).
 
 Run `shale mcp --dir /absolute/path/to/project` as a stdio server. For
 clients that use an `mcpServers` configuration, add an entry like this.
@@ -332,6 +341,30 @@ variant. Files and image copies match by destination, steps by ID, and
 Galaxy servers and runtime packages by name. Keys must be unique within a
 list. A variant may replace a shared item. Changing a collection range
 with `shale add` keeps the configured Galaxy source.
+
+### System packages and updates
+
+Set `base.update` to run the equivalent of `dnf update -y` before installing
+packages. Put the RPMs you want in the final image under `system.runtime`.
+For example, these sections update Rocky 10 and install rsync and sudo.
+
+```yaml
+base:
+  image: rockylinux/rockylinux:10
+  update: true
+system:
+  runtime: [rsync, sudo]
+```
+
+You can also run `shale add --system rsync sudo`. Shale selects `dnf` or
+`microdnf` from the base image and cleans up package metadata. Use
+`system.compile` for packages needed only when compiling Python wheels.
+Reserve `steps.run` for other commands, such as `git lfs install --system`.
+
+RPM versions are resolved at build time. A cached layer can skip the update.
+Run `shale update` to refresh all dependencies, then `shale build`.
+A new refresh date in the lock invalidates cached RPM layers.
+`shale update base` only refreshes the base image digest.
 
 ### Variant exclusions
 
